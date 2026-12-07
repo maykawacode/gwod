@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Guys without dates club</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #000;
+      font-family: "Courier New", ui-monospace, monospace;
+      user-select: none;
+    }
+
+    canvas {
+      display: block;
+      position: fixed;
+      inset: 0;
+    }
+  </style>
+</head>
+
+<body>
+<canvas id="plan"></canvas>
+
+<script>
+// Guys without dates club — Basement Rec Room Plan View Launcher
+// Zero dependencies: pure monochrome Canvas 2D architectural plan with 4 game hotspots.
+
+(() => {
+  'use strict';
+
+  // Tight camera framing around the basement plan (~30% larger in the window)
+  const CAM = { x: 150, y: 36, w: 900, h: 604 };
+  const TAU = Math.PI * 2;
+  const MONO_FONT = '"Courier New", ui-monospace, monospace';
+  const WHITE = '#ffffff';
+  const WALL_FILL = '#242424';
+  const RED_ACTIVE = '#ff0000';
+
+  // ---- Four Interactive Game Hotspots (Faint Redline Regions) -------------
+
+  const HOTSPOTS = [
+    {
+      key: '1',
+      id: 'asteroids',
+      href: './asteriods/index.html',
+      box: { x: 838, y: 218, w: 130, h: 144 }
+    },
+    {
+      key: '2',
+      id: 'lunar',
+      href: './lunar%20lander/index.html',
+      box: { x: 840, y: 434, w: 128, h: 124 }
+    },
+    {
+      key: '3',
+      id: 'fish',
+      href: './feed%20the%20fish/index.html',
+      box: { x: 242, y: 318, w: 92, h: 224 }
+    },
+    {
+      key: '4',
+      id: 'tv',
+      href: './cable%20tv/index.html',
+      box: { x: 462, y: 150, w: 216, h: 80 }
+    }
+  ];
+
+  // ---- Canvas & Coordinate Transform --------------------------------------
+
+  const canvas = document.getElementById('plan');
+  const ctx = canvas.getContext('2d');
+
+  let viewW = window.innerWidth;
+  let viewH = window.innerHeight;
+  let worldScale = 1;
+  let worldOffsetX = 0;
+  let worldOffsetY = 0;
+
+  let hoveredId = null;
+  let selectedIdx = -1;
+  let frame = 0;
+
+  function screenToWorld(sx, sy) {
+    return {
+      x: (sx - worldOffsetX) / worldScale,
+      y: (sy - worldOffsetY) / worldScale
+    };
+  }
+
+  function resize() {
+    viewW = window.innerWidth;
+    viewH = window.innerHeight;
+    worldScale = Math.min(viewW / CAM.w, viewH / CAM.h);
+    worldOffsetX = (viewW - CAM.w * worldScale) / 2 - CAM.x * worldScale;
+    worldOffsetY = (viewH - CAM.h * worldScale) / 2 - CAM.y * worldScale;
+
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(viewW * dpr);
+    canvas.height = Math.round(viewH * dpr);
+    canvas.style.width = viewW + 'px';
+    canvas.style.height = viewH + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  window.addEventListener('resize', resize);
+
+  // ---- Vector Drawing Helpers ---------------------------------------------
+
+  function fillStrokeRect(x, y, w, h) {
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeRect(x, y, w, h);
+  }
+
+  function roundedRectPath(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function activeHotspot() {
+    if (hoveredId) return HOTSPOTS.find((h) => h.id === hoveredId) || null;
+    if (selectedIdx >= 0) return HOTSPOTS[selectedIdx] || null;
+    return null;
+  }
+
+  // ---- Drawing: Rectangular Basement Walls, Recessed Alcoves & Doors ------
+
+  function drawBasementWalls(su) {
+    ctx.strokeStyle = WHITE;
+    ctx.fillStyle = '#000';
+
+    // Outer wall shell filled with very dark gray architectural poché
+    ctx.fillStyle = WALL_FILL;
+    ctx.lineWidth = 2.6 * su;
+    ctx.beginPath();
+    ctx.moveTo(216, 202);
+    ctx.lineTo(360, 202);
+    ctx.lineTo(360, 142);
+    ctx.lineTo(690, 142);
+    ctx.lineTo(690, 202);
+    ctx.lineTo(984, 202);
+    ctx.lineTo(984, 574);
+    ctx.lineTo(216, 574);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner finished room carved out in pure black, leaving clean dark-gray solid walls
+    ctx.fillStyle = '#000';
+    ctx.lineWidth = 1.6 * su;
+    ctx.beginPath();
+    ctx.moveTo(230, 216);
+    ctx.lineTo(374, 216);
+    ctx.lineTo(374, 156);
+    ctx.lineTo(450, 156);
+    ctx.lineTo(450, 216);
+    ctx.lineTo(464, 216);
+    ctx.lineTo(464, 156);
+    ctx.lineTo(676, 156);
+    ctx.lineTo(676, 216);
+    ctx.lineTo(970, 216);
+    ctx.lineTo(970, 560);
+    ctx.lineTo(230, 560);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // ---- Door 1: Set-back interior doorway next to the left side of the TV (open, no swing) ----
+    ctx.fillStyle = '#000';
+    ctx.fillRect(378, 139, 68, 20);
+    ctx.strokeStyle = WHITE;
+    ctx.lineWidth = 1.4 * su;
+    // Clean door jamb caps leaving the top opening open
+    ctx.beginPath();
+    ctx.moveTo(378, 142); ctx.lineTo(378, 156);
+    ctx.moveTo(446, 142); ctx.lineTo(446, 156);
+    ctx.stroke();
+
+    // ---- Door 2: Exterior door on the left wall toward the top (closed with single line, no swing) ----
+    ctx.fillStyle = '#000';
+    ctx.fillRect(213, 236, 20, 68);
+    ctx.strokeStyle = WHITE;
+    ctx.lineWidth = 1.4 * su;
+    // Jamb caps + single vertical line closing the doorway
+    ctx.beginPath();
+    ctx.moveTo(216, 236); ctx.lineTo(230, 236);
+    ctx.moveTo(216, 304); ctx.lineTo(230, 304);
+    ctx.moveTo(223, 236); ctx.lineTo(223, 304);
+    ctx.stroke();
+    // Exterior stoop / step outside the left wall
+    ctx.lineWidth = 1.1 * su;
+    ctx.strokeRect(190, 230, 26, 80);
+  }
+
+  // ---- Drawing: Built-in TV Nook (Top Center — Cable TV Hotspot) ----------
+
+  function drawTvNook(su) {
+    ctx.strokeStyle = WHITE;
+    ctx.fillStyle = '#000';
+
+    // Built-in wooden shelf ledge inside the TV recess
+    ctx.lineWidth = 1.3 * su;
+    fillStrokeRect(468, 160, 204, 58);
+
+    // Top-down CRT television cabinet (deep back + wider curved glass front)
+    ctx.lineWidth = 2.0 * su;
+    ctx.beginPath();
+    ctx.moveTo(514, 166);
+    ctx.lineTo(626, 166);
+    ctx.lineTo(646, 192);
+    ctx.lineTo(646, 214);
+    ctx.lineTo(494, 214);
+    ctx.lineTo(494, 192);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Slight curved CRT glass front facing down toward the couch
+    ctx.lineWidth = 1.4 * su;
+    ctx.beginPath();
+    ctx.moveTo(504, 214);
+    ctx.quadraticCurveTo(570, 223, 636, 214);
+    ctx.stroke();
+
+    // Small top-shelf VCR & cable box outlines on top of the built-in unit
+    ctx.lineWidth = 1.0 * su;
+    ctx.strokeRect(516, 174, 58, 22);
+    ctx.strokeRect(588, 176, 34, 20);
+  }
+
+  // ---- Drawing: Homemade Bar (Longer Upward, Stools on Left) & Small Fish Tank ----
+
+  function drawBarAndFishTank(su) {
+    ctx.strokeStyle = WHITE;
+    ctx.fillStyle = '#000';
+
+    // Compact homemade rectangular bar extending higher toward the exterior door, stools tucked on left
+    const bx = 276, by = 324, bw = 52, bh = 214;
+    ctx.lineWidth = 2.0 * su;
+    fillStrokeRect(bx, by, bw, bh);
+
+    // Counter overhang lip along the stool (left) side of the bar
+    ctx.lineWidth = 0.9 * su;
+    ctx.beginPath();
+    ctx.moveTo(bx + 6, by);
+    ctx.lineTo(bx + 6, by + bh);
+    ctx.stroke();
+
+    // Two small round bar stools on the left side of the bar, arranged casually askew
+    for (const [sx, sy] of [[bx - 16, 376], [bx - 24, 488]]) {
+      ctx.lineWidth = 1.4 * su;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 11, 0, TAU);
+      ctx.fill();
+      ctx.stroke();
+      ctx.lineWidth = 0.8 * su;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 6.5, 0, TAU);
+      ctx.stroke();
+    }
+
+    // Small rectangular fish tank — about 1/3 the length of the bar (68px of 214px)
+    const tx = bx + 9, ty = by + 12, tw = 36, th = 66;
+    ctx.lineWidth = 1.7 * su;
+    fillStrokeRect(tx, ty, tw, th);
+    ctx.lineWidth = 0.9 * su;
+    ctx.strokeRect(tx + 3.5, ty + 3.5, tw - 7, th - 7);
+
+    // Tiny animated barracuda lazily drifting inside the small tank
+    const swimY = ty + th / 2 + Math.sin(frame * 0.0055) * 15;
+    const dir = Math.cos(frame * 0.0055) >= 0 ? 1 : -1;
+    const fx = tx + tw / 2;
+    const wag = Math.sin(frame * 0.045) * 1.4;
+
+    ctx.lineWidth = 1.1 * su;
+    ctx.beginPath();
+    ctx.moveTo(fx, swimY + dir * 7.5);
+    ctx.quadraticCurveTo(fx + 3, swimY + dir * 2, fx + wag * 0.5, swimY - dir * 6);
+    ctx.lineTo(fx + wag + 2.5, swimY - dir * 10);
+    ctx.lineTo(fx + wag - 2.5, swimY - dir * 10);
+    ctx.lineTo(fx + wag * 0.5, swimY - dir * 6);
+    ctx.quadraticCurveTo(fx - 3, swimY + dir * 2, fx, swimY + dir * 7.5);
+    ctx.stroke();
+  }
+
+  // ---- Drawing: Longer Deeper Couch, Angled Recliner & Coffee Table with Askew Barnaby's Pizza ----
+
+  function drawCouchAndCoffeeTable(su) {
+    ctx.strokeStyle = WHITE;
+    ctx.fillStyle = '#000';
+
+    // Longer, deeper couch extending toward the left bar, leaving tight legroom to the coffee table
+    const cx = 356, cy = 440, cw = 338, ch = 108;
+    ctx.lineWidth = 2.0 * su;
+    roundedRectPath(cx, cy, cw, ch, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    // Armrests & thick backrest
+    ctx.lineWidth = 1.4 * su;
+    fillStrokeRect(cx, cy + 4, 26, ch - 8);
+    fillStrokeRect(cx + cw - 26, cy + 4, 26, ch - 8);
+    fillStrokeRect(cx + 26, cy + ch - 26, cw - 52, 26);
+
+    // Four plush deep seat cushions
+    const seatW = (cw - 52) / 4;
+    for (let i = 0; i < 4; i++) {
+      ctx.strokeRect(cx + 26 + i * seatW, cy, seatW, ch - 26);
+    }
+
+    // ---- Oversized Recliner tucked down beside the couch, angled toward the TV ----
+    ctx.save();
+    ctx.translate(758, 426);
+    ctx.rotate(-0.70);
+    ctx.fillStyle = '#000';
+    ctx.strokeStyle = WHITE;
+    ctx.lineWidth = 2.0 * su;
+    roundedRectPath(-53, -47, 106, 94, 11);
+    ctx.fill();
+    ctx.stroke();
+    // Recliner plush armrests, wide backrest & footrest seam
+    ctx.lineWidth = 1.4 * su;
+    fillStrokeRect(-53, -37, 24, 74);
+    fillStrokeRect(29, -37, 24, 74);
+    fillStrokeRect(-31, 19, 62, 28);
+    ctx.beginPath();
+    ctx.moveTo(-29, -35); ctx.lineTo(29, -35);
+    ctx.stroke();
+    ctx.restore();
+
+    // Coffee table positioned snugly in front of the deeper couch
+    const tx = 446, ty = 310, tw = 204, th = 84;
+    ctx.fillStyle = '#000';
+    ctx.strokeStyle = WHITE;
+    ctx.lineWidth = 1.9 * su;
+    roundedRectPath(tx, ty, tw, th, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    // ---- Askew Barnaby's Pizza Box + Tavern-Cut Pizza on the Coffee Table ----
+    const ps = 66;
+    const pcx = 524, pcy = 352;
+    ctx.save();
+    ctx.translate(pcx, pcy);
+    ctx.rotate(0.21);
+
+    // Square cardboard pizza box (sitting casually crooked on the coffee table)
+    ctx.fillStyle = '#000';
+    ctx.strokeStyle = WHITE;
+    ctx.lineWidth = 1.4 * su;
+    fillStrokeRect(-ps / 2, -ps / 2, ps, ps);
+
+    // Hinged open pizza box lid folded to the left with "BARNABY'S" label
+    ctx.save();
+    ctx.translate(-ps / 2, 0);
+    ctx.rotate(-0.09);
+    ctx.fillStyle = '#000';
+    fillStrokeRect(-26, -ps / 2, 26, ps);
+    ctx.save();
+    ctx.translate(-13, 0);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillStyle = WHITE;
+    ctx.font = `bold 9.5px ${MONO_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText("BARNABY'S", 0, 0.5);
+    ctx.restore();
+    ctx.restore();
+
+    // Round thin-crust Barnaby's pizza (square tavern-cut!)
+    const pr = 25;
+    ctx.fillStyle = '#000';
+    ctx.strokeStyle = WHITE;
+    ctx.lineWidth = 1.4 * su;
+    ctx.beginPath();
+    ctx.arc(0, 0, pr, 0, TAU);
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner crust ring + square tavern-cut grid
+    ctx.lineWidth = 0.85 * su;
+    ctx.beginPath();
+    ctx.arc(0, 0, pr - 3.5, 0, TAU);
+    for (const off of [-10.5, 0, 10.5]) {
+      const chord = Math.sqrt(Math.max(0, (pr - 3.5) * (pr - 3.5) - off * off));
+      ctx.moveTo(off, -chord); ctx.lineTo(off, chord);
+      ctx.moveTo(-chord, off); ctx.lineTo(chord, off);
+    }
+    ctx.stroke();
+
+    // One eaten square
+    ctx.fillStyle = '#000';
+    ctx.fillRect(1, -9.5, 8.5, 8.5);
+
+    // Tiny pepperoni circles
+    ctx.lineWidth = 0.9 * su;
+    for (const [dx, dy] of [[-12, -9], [-4, -13], [-13, 4], [-5, 5], [6, 6], [12, -4], [11, 9], [-6, 14]]) {
+      ctx.beginPath();
+      ctx.arc(dx, dy, 1.9, 0, TAU);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Two simple drinks on the right side of the coffee table
+    ctx.fillStyle = '#000';
+    ctx.strokeStyle = WHITE;
+    ctx.lineWidth = 1.2 * su;
+    for (const [dx, dy] of [[602, 334], [626, 368]]) {
+      ctx.beginPath();
+      ctx.arc(dx, dy, 8, 0, TAU);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(dx, dy, 4, 0, TAU);
+      ctx.stroke();
+    }
+  }
+
+  // ---- Drawing: Sit-Down Asteroids Cocktail Table + 50% Bigger Seat (Upper Right) ----
+
+  function drawAsteroidsCocktail(su) {
+    ctx.strokeStyle = WHITE;
+    ctx.fillStyle = '#000';
+
+    // Cocktail-table cabinet tucked close to the upper-right walls (x=970, y=216)
+    const ax = 846, ay = 222, aw = 118, ah = 72;
+    ctx.lineWidth = 2.0 * su;
+    roundedRectPath(ax, ay, aw, ah, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    // Recessed glass screen bezel in the center
+    ctx.lineWidth = 1.3 * su;
+    fillStrokeRect(ax + 29, ay + 12, 60, 48);
+
+    // Miniature vector Asteroids ship + tiny scattered rocks on the glass tabletop
+    const scx = ax + 59, scy = ay + 36;
+    ctx.lineWidth = 0.8 * su;
+    ctx.save();
+    ctx.translate(scx - 3, scy + 2);
+    ctx.rotate(frame * 0.015);
+    ctx.beginPath();
+    ctx.moveTo(3.4, 0);
+    ctx.lineTo(-2.4, -2.1);
+    ctx.lineTo(-1.3, 0);
+    ctx.lineTo(-2.4, 2.1);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
+
+    // Three tiny vector asteroids on the miniature CRT
+    const miniRocks = [
+      [[11, -11], [15, -9], [14, -5], [10, -6]],
+      [[-18, -10], [-14, -12], [-12, -8], [-16, -6]],
+      [[12, 9], [16, 10], [15, 13], [11, 12]]
+    ];
+    for (const poly of miniRocks) {
+      ctx.beginPath();
+      poly.forEach(([rx, ry], i) => {
+        if (i === 0) ctx.moveTo(scx + rx, scy + ry);
+        else ctx.lineTo(scx + rx, scy + ry);
+      });
+      ctx.closePath();
+      ctx.stroke();
+    }
+
+    // Small player button dots on top & bottom edges of the cocktail table
+    ctx.lineWidth = 1.0 * su;
+    for (const py of [ay + 5.5, ay + ah - 5.5]) {
+      for (const px of [ax + 45, ax + 53, ax + 65, ax + 73]) {
+        ctx.beginPath();
+        ctx.arc(px, py, 1.8, 0, TAU);
+        ctx.stroke();
+      }
+    }
+
+    // 50% bigger chair tucked below Asteroids (leaving cramped standing room between the games)
+    const chx = 873, chy = 302, chw = 64, chh = 54;
+    ctx.lineWidth = 1.7 * su;
+    roundedRectPath(chx, chy, chw, chh - 10, 6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.lineWidth = 1.8 * su;
+    roundedRectPath(chx - 3, chy + chh - 13, chw + 6, 13, 5);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // ---- Drawing: Larger Stand-Up Lunar Lander Expanded to Outer Corner Walls ----
+
+  function drawStandupLander(su) {
+    ctx.strokeStyle = WHITE;
+    ctx.fillStyle = '#000';
+
+    // Stand-up cabinet matched to Asteroids' 118px width, snug against right (970) & bottom (560) walls
+    const lx = 846, ly = 466, lw = 118, lh = 90;
+    ctx.lineWidth = 2.0 * su;
+    fillStrokeRect(lx, ly, lw, lh);
+
+    // Marquee top roof line near the front (north) edge of the cabinet
+    ctx.lineWidth = 1.1 * su;
+    ctx.beginPath();
+    ctx.moveTo(lx, ly + 12);
+    ctx.lineTo(lx + lw, ly + 12);
+    ctx.stroke();
+
+    // Protruding control deck on the TOP (north) side facing directly toward Asteroids
+    const cpx = 854, cpy = 438, cpw = 102, cph = 28;
+    ctx.lineWidth = 1.7 * su;
+    fillStrokeRect(cpx, cpy, cpw, cph);
+
+    // Thruster stick + control buttons spaced across the control deck
+    ctx.lineWidth = 1.2 * su;
+    ctx.beginPath();
+    ctx.arc(cpx + 25, cpy + 14, 5, 0, TAU);
+    ctx.stroke();
+    for (const bx of [cpx + 54, cpx + 67, cpx + 80]) {
+      ctx.beginPath();
+      ctx.arc(bx, cpy + 14, 2.6, 0, TAU);
+      ctx.stroke();
+    }
+  }
+
+  // ---- Drawing: Hover-Only Hotspot Highlight ------------------------------
+
+  function drawHotspotsAndLabels(su) {
+    const active = activeHotspot();
+    if (!active) return;
+
+    const b = active.box;
+    ctx.save();
+    ctx.strokeStyle = RED_ACTIVE;
+    ctx.lineWidth = 1.8 * su;
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+    ctx.restore();
+  }
+
+  function drawTitleAndFooter() {
+    ctx.save();
+    ctx.fillStyle = WHITE;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    const titleY = Math.max(28, worldOffsetY + 74 * worldScale);
+    const titlePx = Math.max(22, Math.round(30 * worldScale));
+    ctx.font = `${titlePx}px ${MONO_FONT}`;
+    ctx.fillText('GUYS WITHOUT DATES CLUB', viewW / 2, titleY);
+
+    // Instructions anchored cleanly right below the bottom basement wall (y=574)
+    const footerY = Math.min(viewH - 18, worldOffsetY + 604 * worldScale);
+    const footerPx = Math.max(12, Math.round(11.5 * worldScale));
+    ctx.font = `${footerPx}px ${MONO_FONT}`;
+    ctx.fillText('EXPLORE THE ROOM OR PRESS 1–4 TO PLAY', viewW / 2, footerY);
+    ctx.restore();
+  }
+
+  // ---- Main Render Loop ---------------------------------------------------
+
+  function draw() {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, viewW, viewH);
+
+    const su = 1 / worldScale;
+    ctx.save();
+    ctx.translate(worldOffsetX, worldOffsetY);
+    ctx.scale(worldScale, worldScale);
+
+    drawBasementWalls(su);
+    drawTvNook(su);
+    drawBarAndFishTank(su);
+    drawCouchAndCoffeeTable(su);
+    drawAsteroidsCocktail(su);
+    drawStandupLander(su);
+    drawHotspotsAndLabels(su);
+
+    ctx.restore();
+    drawTitleAndFooter();
+  }
+
+  function tick() {
+    frame += 1;
+    draw();
+    requestAnimationFrame(tick);
+  }
+
+  // ---- Pointer & Keyboard Interactions ------------------------------------
+
+  function findHotspotAt(pt) {
+    for (const h of HOTSPOTS) {
+      const b = h.box;
+      if (pt.x >= b.x && pt.x <= b.x + b.w && pt.y >= b.y && pt.y <= b.y + b.h) {
+        return h;
+      }
+    }
+    return null;
+  }
+
+  canvas.addEventListener('mousemove', (e) => {
+    const hit = findHotspotAt(screenToWorld(e.clientX, e.clientY));
+    hoveredId = hit ? hit.id : null;
+    selectedIdx = hit ? HOTSPOTS.indexOf(hit) : -1;
+    canvas.style.cursor = hit ? 'pointer' : 'default';
+  });
+
+  canvas.addEventListener('click', (e) => {
+    const hit = findHotspotAt(screenToWorld(e.clientX, e.clientY));
+    if (hit) window.location.href = hit.href;
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+
+    if (key >= '1' && key <= String(HOTSPOTS.length)) {
+      e.preventDefault();
+      window.location.href = HOTSPOTS[Number(key) - 1].href;
+    } else if (key === 'ArrowRight' || key === 'd' || key === 'Tab') {
+      e.preventDefault();
+      hoveredId = null;
+      selectedIdx = (selectedIdx + 1) % HOTSPOTS.length;
+    } else if (key === 'ArrowLeft' || key === 'a') {
+      e.preventDefault();
+      hoveredId = null;
+      selectedIdx = (selectedIdx - 1 + HOTSPOTS.length) % HOTSPOTS.length;
+    } else if (key === 'Enter' || key === ' ') {
+      const target = activeHotspot();
+      if (target) {
+        e.preventDefault();
+        window.location.href = target.href;
+      }
+    }
+  });
+
+  // ---- Boot ---------------------------------------------------------------
+
+  resize();
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+
+</html>
