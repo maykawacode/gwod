@@ -19,12 +19,13 @@
       display: block;
       position: fixed;
       inset: 0;
+      outline: none;
     }
   </style>
 </head>
 
 <body>
-<canvas id="plan"></canvas>
+<canvas id="plan" tabindex="0"></canvas>
 
 <script>
 // Guys without dates club — Basement Rec Room Plan View Launcher
@@ -620,33 +621,41 @@
     if (hit) window.location.href = hit.href;
   });
 
+  window.addEventListener('keypress', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, { capture: true });
+
   window.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const navKeys = ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', ' ', 'Tab', 'Backspace'];
+    if (e.key.length === 1 || navKeys.includes(e.key)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
     const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
 
     if (key >= '1' && key <= String(HOTSPOTS.length)) {
-      e.preventDefault();
       window.location.href = HOTSPOTS[Number(key) - 1].href;
     } else if (key === 'ArrowRight' || key === 'd' || key === 'Tab') {
-      e.preventDefault();
       hoveredId = null;
       selectedIdx = (selectedIdx + 1) % HOTSPOTS.length;
     } else if (key === 'ArrowLeft' || key === 'a') {
-      e.preventDefault();
       hoveredId = null;
       selectedIdx = (selectedIdx - 1 + HOTSPOTS.length) % HOTSPOTS.length;
     } else if (key === 'Enter' || key === ' ') {
       const target = activeHotspot();
       if (target) {
-        e.preventDefault();
         window.location.href = target.href;
       }
     }
-  });
+  }, { capture: true });
 
   // ---- Boot ---------------------------------------------------------------
 
   resize();
+  canvas.focus({ preventScroll: true });
   requestAnimationFrame(tick);
 })();
 </script>
