@@ -1198,70 +1198,300 @@
     // 2x larger casual magazines on the right side of the coffee table (top magazine: abstract "Auto Trader")
     drawMagazine(c, 594, 366, 46, 36, -0.14, '#7f8a84', '#b89d68', su);
 
-    // Abstract "Auto Trader" classifieds shopping magazine on top (15% larger)
+    // August 1993 "Classic FORD TRADER / AUTO TRADER" cover on top (15% larger, based on user reference)
     {
       const mx = 622, my = 344, mw = 38, mh = 50;
+      const hw = mw / 2, hh = mh / 2;
       c.save();
       c.translate(mx, my);
       c.rotate(0.18);
       c.scale(1.265, 1.265);
 
       // Magazine drop shadow
-      c.fillStyle = 'rgba(6, 4, 3, 0.48)';
-      c.fillRect(-mw / 2 + 1.8, -mh / 2 + 2.2, mw, mh);
+      c.fillStyle = 'rgba(6, 4, 3, 0.50)';
+      c.fillRect(-hw + 1.8, -hh + 2.2, mw, mh);
 
-      // Aged muted newsprint cover
-      c.fillStyle = '#aba28e';
-      c.strokeStyle = 'rgba(28, 24, 20, 0.78)';
-      c.lineWidth = 0.85 * su;
-      c.fillRect(-mw / 2, -mh / 2, mw, mh);
-      c.strokeRect(-mw / 2, -mh / 2, mw, mh);
+      // Deep forest-green glossy cover stock (muted slightly for dim basement lighting)
+      const covGrad = c.createLinearGradient(-hw, -hh, hw, hh);
+      covGrad.addColorStop(0, '#184a3b');
+      covGrad.addColorStop(0.55, '#133e31');
+      covGrad.addColorStop(1, '#0e3026');
+      c.fillStyle = covGrad;
+      c.strokeStyle = 'rgba(18, 22, 18, 0.85)';
+      c.lineWidth = 0.8 * su;
+      c.fillRect(-hw, -hh, mw, mh);
+      c.strokeRect(-hw, -hh, mw, mh);
 
-      // Muted burgundy-red "Auto Trader" masthead banner across top
-      c.fillStyle = '#7c2b22';
-      c.fillRect(-mw / 2 + 1.5, -mh / 2 + 1.5, mw - 3, 8.5);
-      c.fillStyle = '#ebe4d4';
-      c.font = `bold 5.1px ${MONO_FONT}`;
+      // Clip all cover graphics cleanly to the magazine trim edge
+      c.save();
+      c.beginPath();
+      c.rect(-hw, -hh, mw, mh);
+      c.clip();
+
+      // Subtle worn spine crease on the left edge
+      c.fillStyle = 'rgba(218, 214, 198, 0.14)';
+      c.fillRect(-hw, -hh, 1.1, mh);
+
+      // Top-left diagonal crimson corner ribbon ("100'S OF FORDS FOR SALE")
+      c.fillStyle = '#a4382c';
+      c.beginPath();
+      c.moveTo(-hw, -hh);
+      c.lineTo(-hw + 8.6, -hh);
+      c.lineTo(-hw, -hh + 8.6);
+      c.closePath();
+      c.fill();
+      c.fillStyle = 'rgba(235, 226, 206, 0.72)';
+      c.fillRect(-hw + 1.4, -hh + 1.9, 3.2, 0.55);
+      c.fillRect(-hw + 1.0, -hh + 3.0, 2.4, 0.55);
+
+      // Masthead: "Classic", "AUGUST 1993", and bold gold-cream "FORD TRADER"
+      c.fillStyle = '#d6bf70';
       c.textAlign = 'center';
       c.textBaseline = 'middle';
-      c.fillText('Auto Trader', 0, -mh / 2 + 6);
+      c.font = 'italic bold 2.6px Georgia, "Times New Roman", serif';
+      c.fillText('Classic', 0.4, -hh + 2.2);
+      c.font = 'bold 1.65px Georgia, serif';
+      c.fillText('AUGUST 1993', 13.0, -hh + 1.9);
+      c.font = 'bold 4.7px Georgia, "Times New Roman", serif';
+      c.fillText('FORD TRADER', 0.5, -hh + 5.5);
 
-      // 2x3 abstract car-photo classifieds grid below the masthead
-      const carColors = ['#3c4f63', '#84382d', '#7c6b45', '#425948', '#525256', '#8d8b84'];
-      const cols = 2, rows = 3;
-      const gx0 = -mw / 2 + 2.5, gy0 = -mh / 2 + 11.8;
-      const cellW = (mw - 7) / cols;
-      const cellH = (mh - 14.5) / rows;
-      for (let r = 0; r < rows; r++) {
-        for (let col = 0; col < cols; col++) {
-          const bx = gx0 + col * (cellW + 2);
-          const by = gy0 + r * (cellH + 0.6);
-          const photoH = cellH - 3.6;
+      // Upper-left rounded cream "AUTO TRADER" badge
+      c.fillStyle = '#cfc6b0';
+      roundedRectPath(c, -hw + 1.7, -hh + 8.2, 12.6, 5.4, 1.2);
+      c.fill();
+      c.fillStyle = '#a62c24';
+      c.font = '900 2.35px "Arial Black", Arial, sans-serif';
+      c.fillText('AUTO', -hw + 8.0, -hh + 9.9);
+      c.fillText('TRADER', -hw + 8.0, -hh + 12.1);
+      c.fillStyle = '#1b1d1c';
+      c.fillRect(-hw + 2.5, -hh + 13.9, 10.8, 0.55);
 
-          // Abstract photo frame backdrop
-          c.fillStyle = '#8b8a82';
-          c.fillRect(bx, by, cellW, photoH);
-          // Ground strip inside photo
-          c.fillStyle = '#5a5a56';
-          c.fillRect(bx, by + photoH * 0.62, cellW, photoH * 0.38);
+      // Helper for jagged promotional starburst stickers
+      const drawStarburst = (sx, sy, rx, ry, spikes, fill, stroke) => {
+        c.beginPath();
+        for (let i = 0; i < spikes * 2; i++) {
+          const a = (i / (spikes * 2)) * TAU - Math.PI / 2;
+          const rMul = i % 2 === 0 ? 1 : 0.64;
+          const px = sx + Math.cos(a) * rx * rMul;
+          const py = sy + Math.sin(a) * ry * rMul;
+          if (i === 0) c.moveTo(px, py);
+          else c.lineTo(px, py);
+        }
+        c.closePath();
+        c.fillStyle = fill;
+        c.fill();
+        if (stroke) {
+          c.strokeStyle = stroke;
+          c.lineWidth = 0.35;
+          c.stroke();
+        }
+      };
 
-          // Minimal abstract side-profile car silhouette (body + cabin + two tiny wheels)
-          const carCol = carColors[r * cols + col];
-          const cy = by + photoH * 0.44;
-          c.fillStyle = carCol;
-          c.fillRect(bx + 2.2, cy + 1.0, cellW - 4.4, 2.7);
-          c.fillRect(bx + 4.3, cy - 0.8, cellW - 8.6, 2.0);
-          c.fillStyle = '#202122';
-          c.fillRect(bx + 3.4, cy + 3.1, 1.8, 1.3);
-          c.fillRect(bx + cellW - 5.2, cy + 3.1, 1.8, 1.3);
+      // Overlapping jagged yellow "$29.95" starburst sticker beneath the AUTO TRADER badge
+      drawStarburst(-hw + 5.1, -hh + 14.5, 3.8, 3.6, 14, '#d8be52', '#1c1812');
+      c.fillStyle = '#9e261e';
+      c.fillRect(-hw + 3.4, -hh + 13.2, 3.4, 0.65);
+      c.fillRect(-hw + 3.0, -hh + 14.5, 4.2, 1.0);
 
-          // Tiny abstract classifieds price/caption lines underneath each car photo
-          c.fillStyle = 'rgba(38, 34, 28, 0.55)';
-          c.fillRect(bx + 0.6, by + photoH + 0.9, cellW * 0.65, 0.9);
-          c.fillRect(bx + 0.6, by + photoH + 2.2, cellW * 0.42, 0.8);
+      // Hero Red 1967/68 Shelby Mustang Fastback illustration facing left (upper right)
+      {
+        // Subtle underside drop shadow
+        c.fillStyle = 'rgba(6, 12, 10, 0.55)';
+        c.beginPath();
+        c.ellipse(6.4, -10.8, 10.6, 1.5, -0.05, 0, TAU);
+        c.fill();
+
+        // Main sleek red fastback body silhouette
+        c.fillStyle = '#b9342a';
+        c.strokeStyle = '#381210';
+        c.lineWidth = 0.45;
+        c.beginPath();
+        c.moveTo(-4.4, -12.6); // front nose
+        c.lineTo(-3.8, -13.6); // front fender corner
+        c.lineTo(2.4, -14.2);  // hood base
+        c.lineTo(6.0, -16.1);  // windshield top
+        c.lineTo(11.0, -16.0); // fastback roof crest
+        c.lineTo(16.0, -14.2); // fastback slope to decklid
+        c.lineTo(17.1, -13.7); // rear spoiler lip
+        c.lineTo(16.7, -11.8); // rear bumper
+        c.lineTo(14.5, -11.4);
+        c.lineTo(-2.2, -10.9); // lower rocker
+        c.lineTo(-4.2, -11.6);
+        c.closePath();
+        c.fill();
+        c.stroke();
+
+        // Dark tinted fastback cabin glass & white window pillar highlight
+        c.fillStyle = '#1e272b';
+        c.beginPath();
+        c.moveTo(3.2, -14.2);
+        c.lineTo(6.1, -15.7);
+        c.lineTo(10.8, -15.6);
+        c.lineTo(12.2, -14.2);
+        c.closePath();
+        c.fill();
+        c.strokeStyle = 'rgba(218, 224, 224, 0.65)';
+        c.lineWidth = 0.45;
+        c.beginPath();
+        c.moveTo(6.4, -15.6); c.lineTo(7.1, -14.2);
+        c.stroke();
+
+        // Crisp white GT500 lower side stripe & front chrome bumper glint
+        c.strokeStyle = '#dcd7c8';
+        c.lineWidth = 0.55;
+        c.beginPath();
+        c.moveTo(3.5, -11.5); c.lineTo(11.3, -11.9);
+        c.stroke();
+        c.fillStyle = '#d4d4cc';
+        c.fillRect(-4.6, -12.1, 3.6, 0.6);
+
+        // Two dark tires with bright silver rally wheel hubs
+        for (const [wx, wy] of [[1.4, -11.1], [13.5, -11.8]]) {
+          c.fillStyle = '#121314';
+          c.beginPath();
+          c.arc(wx, wy, 1.85, 0, TAU);
+          c.fill();
+          c.fillStyle = '#cfd1cc';
+          c.beginPath();
+          c.arc(wx, wy, 0.92, 0, TAU);
+          c.fill();
         }
       }
 
+      // Thin gold-yellow "NATIONAL EDITION" + "$3.50" divider row
+      c.fillStyle = '#d6bf70';
+      c.font = 'bold 1.85px Arial, sans-serif';
+      c.fillText('NATIONAL EDITION', 0.5, -hh + 16.5);
+      c.font = 'bold 1.6px Arial, sans-serif';
+      c.fillText('$3.50', hw - 3.6, -hh + 16.5);
+
+      // 2x2 Cream-Framed Photo Classifieds Grid (matching the 4 exact cars in the reference!)
+      const gridCards = [
+        { col: 0, row: 0, sky: '#363c36', ground: '#6d6b64', kind: 'fox83' },
+        { col: 1, row: 0, sky: '#49433b', ground: '#323436', kind: 'tbird65' },
+        { col: 0, row: 1, sky: '#555249', ground: '#455f38', kind: 'boss70' },
+        { col: 1, row: 1, sky: '#4e4d44', ground: '#47613a', kind: 'cobra91' }
+      ];
+      const gx0 = -hw + 1.8, gy0 = -hh + 17.8;
+      const cardW = 16.4, cardH = 11.4, gapX = 1.6, gapY = 1.2;
+
+      for (const card of gridCards) {
+        const cx = gx0 + card.col * (cardW + gapX);
+        const cy = gy0 + card.row * (cardH + gapY);
+
+        // Warm cream-tan classifieds photo card
+        c.fillStyle = '#cfc5ae';
+        c.fillRect(cx, cy, cardW, cardH);
+
+        // Inset photo rectangle
+        const px = cx + 0.7, py = cy + 0.65, pw = cardW - 1.4, ph = 7.2;
+        c.fillStyle = card.sky;
+        c.fillRect(px, py, pw, ph * 0.52);
+        c.fillStyle = card.ground;
+        c.fillRect(px, py + ph * 0.52, pw, ph * 0.48);
+
+        // Car silhouette matching each specific reference photo
+        if (card.kind === 'fox83') {
+          // 1983 Mustang: two-tone amber/tan to light silver fade
+          const g = c.createLinearGradient(px + 2, py, px + pw - 2, py);
+          g.addColorStop(0, '#965d38');
+          g.addColorStop(0.5, '#c89a5c');
+          g.addColorStop(1, '#c8cac8');
+          c.fillStyle = g;
+          c.fillRect(px + 2.0, py + 3.2, pw - 3.6, 2.3);
+          c.fillRect(px + 3.4, py + 2.0, pw - 8.2, 1.5);
+          c.fillStyle = '#202426';
+          c.fillRect(px + 4.0, py + 2.2, 4.2, 1.0);
+          c.beginPath();
+          c.arc(px + 4.0, py + 5.5, 0.9, 0, TAU);
+          c.arc(px + pw - 5.2, py + 5.5, 1.0, 0, TAU);
+          c.fill();
+        } else if (card.kind === 'tbird65') {
+          // 1965 T-Bird: sleek long cream-white classic coupe
+          c.fillStyle = '#dedad0';
+          c.fillRect(px + 1.4, py + 3.3, pw - 2.6, 2.1);
+          c.fillRect(px + 5.6, py + 2.0, 5.4, 1.5);
+          c.fillStyle = '#2a2f32';
+          c.fillRect(px + 6.1, py + 2.2, 4.3, 1.0);
+          c.fillStyle = '#181a1c';
+          c.beginPath();
+          c.arc(px + 5.2, py + 5.4, 1.0, 0, TAU);
+          c.arc(px + pw - 3.4, py + 5.3, 0.85, 0, TAU);
+          c.fill();
+        } else if (card.kind === 'boss70') {
+          // 1970 Boss 302: grabber turquoise-teal with black hood & side stripe
+          c.fillStyle = '#1c8c8e';
+          c.fillRect(px + 1.8, py + 3.1, pw - 3.6, 2.4);
+          c.fillRect(px + 3.5, py + 1.9, 6.2, 1.5);
+          c.fillStyle = '#181c1e';
+          c.fillRect(px + 7.2, py + 3.1, 4.8, 0.7);
+          c.fillRect(px + 4.0, py + 2.1, 4.8, 1.0);
+          c.beginPath();
+          c.arc(px + 3.6, py + 5.5, 0.9, 0, TAU);
+          c.arc(px + 8.6, py + 5.6, 1.05, 0, TAU);
+          c.fill();
+        } else {
+          // 1991 A/C Cobra Replica: bright red roadster with twin white racing stripes
+          c.fillStyle = '#b93028';
+          c.beginPath();
+          c.ellipse(px + pw * 0.52, py + 4.2, 5.4, 2.0, -0.05, 0, TAU);
+          c.fill();
+          c.fillStyle = '#222629';
+          c.fillRect(px + 6.0, py + 1.8, 4.6, 1.4);
+          // Twin iconic white Cobra racing stripes across the nose
+          c.strokeStyle = '#e0dcd2';
+          c.lineWidth = 0.75;
+          c.beginPath();
+          c.moveTo(px + 5.4, py + 2.7); c.lineTo(px + 3.8, py + 5.2);
+          c.moveTo(px + 6.7, py + 2.7); c.lineTo(px + 5.2, py + 5.3);
+          c.stroke();
+          c.fillStyle = '#181a1b';
+          c.beginPath();
+          c.ellipse(px + 9.2, py + 5.4, 1.15, 1.25, 0, 0, TAU);
+          c.fill();
+        }
+
+        // Tiny dark classifieds ad description lines below each photo
+        c.fillStyle = 'rgba(34, 32, 26, 0.58)';
+        c.fillRect(px, py + ph + 0.7, pw * 0.95, 0.55);
+        c.fillRect(px, py + ph + 1.6, pw * 0.88, 0.55);
+        c.fillRect(px, py + ph + 2.5, pw * 0.62, 0.55);
+      }
+
+      // Bottom strip: UPC barcode (left), yellow ad text (center), wide yellow 1-800 starburst (right)
+      const by0 = -hh + 42.6;
+      c.fillStyle = '#d2cab6';
+      c.fillRect(-hw + 1.8, by0, 9.4, 4.4);
+      c.fillStyle = '#181816';
+      for (let bx = -hw + 2.4, i = 0; bx < -hw + 10.6; bx += 0.75, i++) {
+        c.fillRect(bx, by0 + 0.4, (i % 3 === 0) ? 0.48 : 0.25, 3.2);
+      }
+
+      // Center yellow "Advertise Your Vehicle With Photo" lines
+      c.fillStyle = '#d6bf70';
+      c.fillRect(-5.8, by0 + 0.5, 6.2, 0.65);
+      c.fillRect(-6.2, by0 + 1.6, 7.0, 0.65);
+      c.fillRect(-5.6, by0 + 2.7, 5.8, 0.65);
+      c.fillRect(-4.8, by0 + 3.7, 4.2, 0.45);
+
+      // Right wide jagged yellow starburst with bold red 1-800 number strip
+      drawStarburst(9.4, by0 + 2.2, 8.2, 2.7, 16, '#d8be52', '#1a2822');
+      c.fillStyle = '#b42e24';
+      c.fillRect(3.9, by0 + 1.75, 11.0, 1.15);
+
+      // Bottom yellow footer tagline strip ("Collectable and High Performance Fords & Parts For Sale")
+      c.fillStyle = '#d6bf70';
+      c.fillRect(-hw + 2.2, hh - 1.7, mw - 4.4, 0.85);
+
+      // Subtle aged gloss sheen across cover
+      const sheen = c.createLinearGradient(-hw, -hh, hw, hh);
+      sheen.addColorStop(0, 'rgba(255, 250, 236, 0.08)');
+      sheen.addColorStop(0.5, 'rgba(255, 250, 236, 0)');
+      sheen.addColorStop(1, 'rgba(0, 0, 0, 0.14)');
+      c.fillStyle = sheen;
+      c.fillRect(-hw, -hh, mw, mh);
+
+      c.restore();
       c.restore();
     }
 
