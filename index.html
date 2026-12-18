@@ -64,32 +64,66 @@
     cableCream: '#666258'
   };
 
-  // ---- Four Interactive Game Hotspots (Hover-Only Redline Regions) --------
+  // ---- Four Interactive Game Hotspots (Tight Outlines + Bold Red Numbers) --
 
   const HOTSPOTS = [
     {
       key: '1',
       id: 'asteroids',
       href: './asteriods/index.html',
-      box: { x: 838, y: 250, w: 130, h: 144 }
+      box: { x: 842, y: 250, w: 126, h: 80 },
+      badge: { x: 905, y: 290, tilt: -0.14 },
+      traceOutline(c) {
+        roundedRectPath(c, 842.5, 250.5, 125, 79, 10.5);
+      }
     },
     {
       key: '2',
       id: 'lunar',
       href: './lunar%20lander/index.html',
-      box: { x: 840, y: 434, w: 128, h: 124 }
+      box: { x: 842, y: 434, w: 126, h: 126 },
+      badge: { x: 905, y: 497, tilt: 0.12 },
+      traceOutline(c) {
+        c.beginPath();
+        c.moveTo(850.5, 434.5);
+        c.lineTo(959.5, 434.5);
+        c.lineTo(959.5, 462.5);
+        c.lineTo(967.5, 462.5);
+        c.lineTo(967.5, 559.5);
+        c.lineTo(842.5, 559.5);
+        c.lineTo(842.5, 462.5);
+        c.lineTo(850.5, 462.5);
+        c.closePath();
+      }
     },
     {
       key: '3',
       id: 'fish',
       href: './feed%20the%20fish/index.html',
-      box: { x: 242, y: 318, w: 92, h: 224 }
+      box: { x: 281, y: 332, w: 44, h: 74 },
+      badge: { x: 303, y: 369, tilt: -0.11 },
+      traceOutline(c) {
+        roundedRectPath(c, 281.5, 332.5, 43, 73, 4);
+      }
     },
     {
       key: '4',
       id: 'tv',
       href: './cable%20tv/index.html',
-      box: { x: 506, y: 150, w: 216, h: 80 }
+      box: { x: 534, y: 162, w: 160, h: 64 },
+      badge: { x: 614, y: 193, tilt: 0.13 },
+      traceOutline(c) {
+        c.beginPath();
+        c.moveTo(556, 162.5);
+        c.lineTo(672, 162.5);
+        c.lineTo(693.5, 190.5);
+        c.lineTo(693.5, 217.5);
+        c.lineTo(681, 217.5);
+        c.quadraticCurveTo(614, 226.5, 547, 217.5);
+        c.lineTo(534.5, 217.5);
+        c.lineTo(534.5, 190.5);
+        c.closePath();
+      }
     }
   ];
 
@@ -131,6 +165,8 @@
 
   let hoveredId = null;
   let selectedIdx = -1;
+  let pointerInRoom = false;
+  let revealAlpha = 0;
   let frame = 0;
 
   function screenToWorld(sx, sy) {
@@ -1602,18 +1638,74 @@
     ctx.stroke();
   }
 
-  // ---- Drawing: Hover-Only Hotspot Highlight & Typography -----------------
+  // ---- Drawing: Tight Red Outlines, Fun Bold Red Numbers & Typography -----
+
+  function drawFunRedNumber(label, x, y, tilt, isActive, alpha) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(x, y);
+    const wobble = isActive ? Math.sin(frame * 0.14) * 0.045 : 0;
+    const scale = isActive ? 1.18 : 1.0;
+    ctx.rotate(tilt + wobble);
+    // Slightly condensed tall proportion typical of Japanese newspaper / chirashi display numerals
+    ctx.scale(scale * 0.91, scale * 1.05);
+
+    ctx.font = '900 34px "Hiragino Kaku Gothic StdN", "Arial Black", Impact, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
+
+    // 1. Hard graphic black offset print shadow behind the sticker cutout
+    ctx.strokeStyle = '#0d0c0b';
+    ctx.fillStyle = '#0d0c0b';
+    ctx.lineWidth = 10.4;
+    ctx.strokeText(label, 2.6, 3.0);
+    ctx.fillText(label, 2.6, 3.0);
+
+    // 2. Crisp outer newsprint-white border outlining the black keyline (fuchidori / 縁取り)
+    ctx.strokeStyle = isActive ? '#ffffff' : '#f4efe4';
+    ctx.lineWidth = 10.2;
+    ctx.strokeText(label, 0, 0);
+
+    // 3. Thick solid sumi-black ink outline around the red numeral
+    ctx.strokeStyle = '#141110';
+    ctx.lineWidth = 5.4;
+    ctx.strokeText(label, 0, 0);
+
+    // 4. Punchy vermilion Japanese newspaper-ad red ink fill
+    ctx.fillStyle = isActive ? '#ff3a2e' : '#e4281f';
+    ctx.fillText(label, 0, 0);
+
+    ctx.restore();
+  }
 
   function drawHotspotsAndLabels(su) {
+    if (revealAlpha <= 0.005) return;
     const active = activeHotspot();
-    if (!active) return;
 
-    const b = active.box;
-    ctx.save();
-    ctx.strokeStyle = RED_ACTIVE;
-    ctx.lineWidth = 1.8 * su;
-    ctx.strokeRect(b.x, b.y, b.w, b.h);
-    ctx.restore();
+    // Draw all 4 tight red outlines first, then layer the bold red numbers cleanly on top
+    for (const h of HOTSPOTS) {
+      const isActive = active && active.id === h.id;
+      ctx.save();
+      ctx.globalAlpha = revealAlpha;
+      h.traceOutline(ctx);
+      ctx.fillStyle = isActive ? 'rgba(232, 56, 50, 0.16)' : 'rgba(232, 56, 50, 0.06)';
+      ctx.fill();
+      if (isActive) {
+        ctx.shadowColor = 'rgba(255, 62, 54, 0.72)';
+        ctx.shadowBlur = 10;
+      }
+      ctx.strokeStyle = isActive ? '#ff4a42' : 'rgba(232, 56, 50, 0.88)';
+      ctx.lineWidth = (isActive ? 2.6 : 1.7) * su;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    for (const h of HOTSPOTS) {
+      const isActive = Boolean(active && active.id === h.id);
+      drawFunRedNumber(h.key, h.badge.x, h.badge.y, h.badge.tilt, isActive, revealAlpha);
+    }
   }
 
   function drawTitleAndFooter() {
@@ -1622,19 +1714,23 @@
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    // Vertically centered halfway between the top of the window (0) and the top of the room (y=142)
-    const roomTopScreenY = worldOffsetY + 142 * worldScale;
-    const titleY = Math.max(24, roomTopScreenY / 2);
+    // Anchored closely above the top of the room (y=142) to mirror the footer spacing below
+    const titleY = Math.max(24, worldOffsetY + 108 * worldScale);
     const titlePx = Math.max(22, Math.round(30 * worldScale));
     ctx.font = `${titlePx}px ${MONO_FONT}`;
     ctx.fillText('GUYS WITHOUT DATES CLUB', viewW / 2, titleY);
 
-    // Instructions anchored cleanly right below the bottom basement wall (y=574)
-    const footerY = Math.min(viewH - 18, worldOffsetY + 604 * worldScale);
-    const footerPx = Math.max(12, Math.round(11.5 * worldScale));
-    ctx.fillStyle = 'rgba(232, 226, 214, 0.82)';
-    ctx.font = `${footerPx}px ${MONO_FONT}`;
-    ctx.fillText('EXPLORE THE ROOM OR PRESS 1–4 TO PLAY', viewW / 2, footerY);
+    // Inviting bottom instructions anchored cleanly below the bottom basement wall (y=574)
+    const footerLine1Y = Math.min(viewH - 30, worldOffsetY + 598 * worldScale);
+    const footerLine2Y = Math.min(viewH - 13, worldOffsetY + 617 * worldScale);
+    const footerPx1 = Math.max(12, Math.round(12.5 * worldScale));
+    const footerPx2 = Math.max(10, Math.round(10.2 * worldScale));
+    ctx.fillStyle = 'rgba(236, 230, 218, 0.88)';
+    ctx.font = `${footerPx1}px ${MONO_FONT}`;
+    ctx.fillText('FOUR WAYS TO SPEND TIME IN THE BASEMENT', viewW / 2, footerLine1Y);
+    ctx.fillStyle = 'rgba(232, 226, 214, 0.58)';
+    ctx.font = `${footerPx2}px ${MONO_FONT}`;
+    ctx.fillText('CLICK OR PRESS 1–4', viewW / 2, footerLine2Y);
     ctx.restore();
   }
 
@@ -1658,16 +1754,36 @@
 
   function tick() {
     frame += 1;
+    // Smoothly reveal all 4 hotspots whenever the pointer is anywhere inside the room (or keyboard-selected)
+    const targetReveal = (pointerInRoom || hoveredId !== null || selectedIdx >= 0) ? 1 : 0;
+    revealAlpha += (targetReveal - revealAlpha) * 0.22;
+    if (Math.abs(targetReveal - revealAlpha) < 0.005) revealAlpha = targetReveal;
     draw();
     requestAnimationFrame(tick);
   }
 
   // ---- Pointer & Keyboard Interactions ------------------------------------
 
+  function isPointInRoom(pt) {
+    // Matches the outer basement room footprint (main room + top doorway nook + TV nook)
+    if (pt.x >= 216 && pt.x <= 984 && pt.y >= 202 && pt.y <= 574) return true;
+    if (pt.x >= 340 && pt.x <= 444 && pt.y >= 142 && pt.y <= 202) return true;
+    if (pt.x >= 494 && pt.x <= 734 && pt.y >= 142 && pt.y <= 202) return true;
+    return false;
+  }
+
   function findHotspotAt(pt) {
+    // First check bold red number badges (so clicking directly on 1–4 always works when revealed)
+    if (revealAlpha > 0.15) {
+      for (const h of HOTSPOTS) {
+        const dx = pt.x - h.badge.x;
+        const dy = pt.y - h.badge.y;
+        if (dx * dx + dy * dy <= 17 * 17) return h;
+      }
+    }
     for (const h of HOTSPOTS) {
       const b = h.box;
-      if (pt.x >= b.x && pt.x <= b.x + b.w && pt.y >= b.y && pt.y <= b.y + b.h) {
+      if (pt.x >= b.x - 2 && pt.x <= b.x + b.w + 2 && pt.y >= b.y - 2 && pt.y <= b.y + b.h + 2) {
         return h;
       }
     }
@@ -1679,10 +1795,19 @@
   });
 
   canvas.addEventListener('mousemove', (e) => {
-    const hit = findHotspotAt(screenToWorld(e.clientX, e.clientY));
+    const pt = screenToWorld(e.clientX, e.clientY);
+    pointerInRoom = isPointInRoom(pt);
+    const hit = findHotspotAt(pt);
     hoveredId = hit ? hit.id : null;
     selectedIdx = hit ? HOTSPOTS.indexOf(hit) : -1;
     canvas.style.cursor = hit ? 'pointer' : 'default';
+  });
+
+  canvas.addEventListener('mouseleave', () => {
+    pointerInRoom = false;
+    hoveredId = null;
+    selectedIdx = -1;
+    canvas.style.cursor = 'default';
   });
 
   canvas.addEventListener('click', (e) => {
