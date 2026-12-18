@@ -235,8 +235,8 @@
   function traceOuterWalls(c) {
     c.beginPath();
     c.moveTo(216, 202);
-    c.lineTo(340, 202);
-    c.lineTo(340, 142);
+    c.lineTo(310, 202);
+    c.lineTo(310, 142);
     c.lineTo(444, 142);
     c.lineTo(444, 202);
     c.lineTo(494, 202);
@@ -252,8 +252,8 @@
   function traceInnerRoom(c) {
     c.beginPath();
     c.moveTo(230, 216);
-    c.lineTo(354, 216);
-    c.lineTo(354, 156);
+    c.lineTo(324, 216);
+    c.lineTo(324, 156);
     c.lineTo(430, 156);
     c.lineTo(430, 216);
     c.lineTo(508, 216);
@@ -375,17 +375,17 @@
     traceInnerRoom(c);
     c.stroke();
 
-    // ---- Door 1: Open top set-back doorway shifted 20px left (fading gently into outer dark) ----
+    // ---- Door 1: Open top set-back hallway (widened 30px on the left, fading into outer dark) ----
     const openDoorGrad = c.createLinearGradient(0, 138, 0, 162);
     openDoorGrad.addColorStop(0, '#000000');
     openDoorGrad.addColorStop(0.55, '#121214');
     openDoorGrad.addColorStop(1, '#222224');
     c.fillStyle = openDoorGrad;
-    c.fillRect(358, 138, 68, 22);
+    c.fillRect(328, 138, 98, 22);
     c.strokeStyle = '#5c4635';
     c.lineWidth = 1.4 * su;
     c.beginPath();
-    c.moveTo(358, 142); c.lineTo(358, 156);
+    c.moveTo(328, 142); c.lineTo(328, 156);
     c.moveTo(426, 142); c.lineTo(426, 156);
     c.stroke();
 
@@ -703,10 +703,10 @@
     c.lineWidth = 0.8 * su;
     c.strokeRect(tx + 3.5, ty + 3.5, tw - 7, th - 7);
 
-    // A couple of stacked magazines resting below the tank, plus a greasy NAPA Auto Parts box on the bar
-    drawMagazine(c, bx + 26, by + 100, 22, 28, 0.15, '#878b8e', '#a85a48', su);
-    drawMagazine(c, bx + 24, by + 118, 21, 27, -0.12, '#b5a88d', '#495b69', su);
-    drawNapaBox(c, bx + 27, by + 177, 41, 54, -0.07, su);
+    // Greasy NAPA Auto Parts box resting on top of a casual stack of magazines below the tank
+    drawMagazine(c, bx + 24, by + 116, 28, 36, 0.24, '#878b8e', '#a85a48', su);
+    drawMagazine(c, bx + 27, by + 162, 27, 35, -0.26, '#b5a88d', '#495b69', su);
+    drawNapaBox(c, bx + 26, by + 140, 41, 54, -0.07, su);
   }
 
   // Helper for worn dark-leather padded cushion / armrest surfaces
@@ -1198,13 +1198,13 @@
     // 2x larger casual magazines on the right side of the coffee table (top magazine: abstract "Auto Trader")
     drawMagazine(c, 594, 366, 46, 36, -0.14, '#7f8a84', '#b89d68', su);
 
-    // Abstract "Auto Trader" classifieds shopping magazine on top (10% larger)
+    // Abstract "Auto Trader" classifieds shopping magazine on top (15% larger)
     {
       const mx = 622, my = 344, mw = 38, mh = 50;
       c.save();
       c.translate(mx, my);
       c.rotate(0.18);
-      c.scale(1.1, 1.1);
+      c.scale(1.265, 1.265);
 
       // Magazine drop shadow
       c.fillStyle = 'rgba(6, 4, 3, 0.48)';
@@ -1767,7 +1767,7 @@
   function isPointInRoom(pt) {
     // Matches the outer basement room footprint (main room + top doorway nook + TV nook)
     if (pt.x >= 216 && pt.x <= 984 && pt.y >= 202 && pt.y <= 574) return true;
-    if (pt.x >= 340 && pt.x <= 444 && pt.y >= 142 && pt.y <= 202) return true;
+    if (pt.x >= 310 && pt.x <= 444 && pt.y >= 142 && pt.y <= 202) return true;
     if (pt.x >= 494 && pt.x <= 734 && pt.y >= 142 && pt.y <= 202) return true;
     return false;
   }
