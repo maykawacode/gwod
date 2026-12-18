@@ -1114,7 +1114,7 @@
 
     // ---- 3D Hinged Pizza Box Lid Opening Upward Toward the Viewer ----
     // Foreshortened trapezoid flaring slightly wider at its raised outer edge (closer to overhead camera)
-    const lidW = 29;
+    const lidW = 35;
     const flare = 5.5;
     c.save();
     c.translate(-halfPs, 0);
@@ -1136,14 +1136,14 @@
     c.fillStyle = innerLidShad;
     c.fillRect(0, -halfPs + 2, 14, ps - 4);
 
-    // Main angled lid plane: darker down in the hinge crease, brighter up at the raised outer lip
+    // Main angled lid plane: muted dim-basement cardboard lid, darker in the hinge crease & gently lit at raised lip
     const lidGrad = c.createLinearGradient(0, 0, -lidW, 0);
-    lidGrad.addColorStop(0, '#725d40');
-    lidGrad.addColorStop(0.35, '#9d8560');
-    lidGrad.addColorStop(0.85, '#b8a079');
-    lidGrad.addColorStop(1, '#c6b08a');
+    lidGrad.addColorStop(0, '#5a4e3b');
+    lidGrad.addColorStop(0.32, '#766850');
+    lidGrad.addColorStop(0.82, '#8b7b60');
+    lidGrad.addColorStop(1, '#96866a');
     c.fillStyle = lidGrad;
-    c.strokeStyle = '#52422c';
+    c.strokeStyle = '#433625';
     c.lineWidth = 1.05 * su;
     c.beginPath();
     c.moveTo(0, -halfPs);
@@ -1155,7 +1155,7 @@
     c.stroke();
 
     // Folded cardboard side-flaps visible along the top, bottom & raised outer front lip of the lid
-    c.fillStyle = '#877150';
+    c.fillStyle = '#685942';
     c.beginPath();
     c.moveTo(-lidW, -halfPs - flare);
     c.lineTo(-lidW - 3.2, -halfPs - flare + 2.5);
@@ -1165,8 +1165,8 @@
     c.fill();
     c.stroke();
 
-    // Crisp overhead light catchlight along the elevated cardboard rim & dark hinge fold crease
-    c.strokeStyle = 'rgba(232, 214, 178, 0.55)';
+    // Subtle overhead catchlight along the elevated cardboard rim & dark hinge fold crease
+    c.strokeStyle = 'rgba(204, 188, 156, 0.28)';
     c.lineWidth = 1.2 * su;
     c.beginPath();
     c.moveTo(-lidW + 0.5, -halfPs - flare + 1);
@@ -1180,16 +1180,148 @@
     c.lineTo(0, halfPs);
     c.stroke();
 
-    // Subtle foreshortened "BARNABY'S" stamp on the opening lid
+    // Upright tall vertical red Barnaby's "The Family Inn" crest logo stamped across the opening lid
     c.save();
-    c.translate(-lidW * 0.52, 0);
-    c.rotate(-Math.PI / 2);
-    c.scale(1, 0.72); // foreshortened vertically to match the angled open lid plane
-    c.fillStyle = 'rgba(84, 34, 26, 0.78)';
-    c.font = `bold 9.5px ${MONO_FONT}`;
+    // Clip cleanly to the foreshortened trapezoid lid plane
+    c.beginPath();
+    c.moveTo(0, -halfPs);
+    c.lineTo(-lidW, -halfPs - flare);
+    c.lineTo(-lidW, halfPs + flare);
+    c.lineTo(0, halfPs);
+    c.closePath();
+    c.clip();
+
+    // Upright orientation matching the left-hinged lid: full tall vertical height along y, foreshortened across x
+    c.translate(-lidW * 0.51, 0);
+    c.scale(0.82, 1.06);
+
+    const barnabyRed = 'rgba(116, 44, 38, 0.60)';
+    c.strokeStyle = barnabyRed;
+    c.fillStyle = barnabyRed;
+    c.lineJoin = 'round';
+    c.lineCap = 'round';
+
+    // Continuous outer crest silhouette: arched top with pointed wingtips -> tall vertical walls -> flared bottom ogee banner
+    const traceFullCrest = () => {
+      c.beginPath();
+      // Top arched ogee crest from left pointed tip to right pointed tip
+      c.moveTo(-17.4, -21.2);
+      c.bezierCurveTo(-10.2, -22.2, -5.6, -27.4, 0, -27.4);
+      c.bezierCurveTo(5.6, -27.4, 10.2, -22.2, 17.4, -21.2);
+      // Right top wingtip tucking sharply inward to tall straight vertical wall
+      c.lineTo(13.4, -14.8);
+      c.lineTo(13.4, 8.6);
+      // Right lower scroll waist flaring out to pointed lower banner corner
+      c.quadraticCurveTo(13.6, 12.2, 17.6, 13.8);
+      c.lineTo(14.8, 19.6);
+      // Bottom symmetrical sweeping ogee arch underneath "FAMILY INN"
+      c.bezierCurveTo(8.8, 21.0, 4.8, 26.8, 0, 26.8);
+      c.bezierCurveTo(-4.8, 26.8, -8.8, 21.0, -14.8, 19.6);
+      // Left lower banner flare & tall straight vertical wall back up to top left wingtip
+      c.lineTo(-17.6, 13.8);
+      c.quadraticCurveTo(-13.6, 12.2, -13.4, 8.6);
+      c.lineTo(-13.4, -14.8);
+      c.closePath();
+    };
+
+    // Unbroken double red signboard outline (outer perimeter + evenly inset inner keyline)
+    c.lineWidth = 1.15;
+    traceFullCrest();
+    c.stroke();
+
+    c.save();
+    c.scale(0.89, 0.925);
+    c.lineWidth = 0.78;
+    traceFullCrest();
+    c.stroke();
+    c.restore();
+
+    // Clean horizontal divider under "BARNABYS" & gently arched divider beneath the wine bottle
+    c.lineWidth = 0.8;
+    c.beginPath();
+    c.moveTo(-11.9, -13.9);
+    c.lineTo(11.9, -13.9);
+    c.moveTo(-11.9, 8.4);
+    c.quadraticCurveTo(0, 6.4, 11.9, 8.4);
+    c.stroke();
+
+    // Signature inward wood-plank tick marks along both vertical inner signboard walls
+    c.lineWidth = 0.65;
+    c.beginPath();
+    for (const [ty, len] of [[-11.2, 3.2], [-6.8, 4.0], [-2.2, 3.0], [2.2, 3.8], [5.8, 3.0]]) {
+      c.moveTo(-11.9, ty); c.lineTo(-11.9 + len, ty);
+      c.moveTo(11.9, ty - 0.3); c.lineTo(11.9 - len, ty - 0.3);
+    }
+    c.stroke();
+
+    // Upright vertical wine bottle centered dead-straight in the tall middle panel
+    c.lineWidth = 1.0;
+    c.beginPath();
+    c.moveTo(-1.9, -12.6);
+    c.lineTo(1.9, -12.6);
+    c.lineTo(1.5, -11.3);
+    c.lineTo(1.55, -5.8);
+    // Graceful bulbous pear/Chianti flask body
+    c.bezierCurveTo(6.2, -4.4, 6.8, 3.4, 3.8, 5.5);
+    c.quadraticCurveTo(0, 6.4, -3.8, 5.5);
+    c.bezierCurveTo(-6.8, 3.4, -6.2, -4.4, -1.55, -5.8);
+    c.lineTo(-1.5, -11.3);
+    c.closePath();
+    c.stroke();
+
+    // Bottle neck lip ring & short pedestal base resting above the lower divider
+    c.lineWidth = 0.65;
+    c.beginPath();
+    c.moveTo(-1.6, -11.2); c.lineTo(1.6, -11.2);
+    c.moveTo(-2.6, 5.8); c.lineTo(-3.2, 7.2); c.lineTo(3.2, 7.2); c.lineTo(2.6, 5.8);
+    c.stroke();
+
+    // Horizontal oval "B" monogram emblem centered on the bottle belly
+    c.lineWidth = 0.72;
+    c.beginPath();
+    c.ellipse(0, 0.8, 3.4, 2.2, 0, 0, TAU);
+    c.stroke();
+    c.font = 'bold 3.6px Georgia, "Times New Roman", serif';
     c.textAlign = 'center';
     c.textBaseline = 'middle';
-    c.fillText("BARNABY'S", 0, 0.5);
+    c.fillText('B', 0, 1.0);
+
+    // Helper for arched serif lettering inside the top & bottom banners
+    const drawArchedText = (text, radius, centerY, spanRad, font, flipBottom) => {
+      c.font = font;
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      const n = text.length;
+      for (let i = 0; i < n; i++) {
+        const t = n > 1 ? i / (n - 1) - 0.5 : 0;
+        const ang = t * spanRad;
+        c.save();
+        if (!flipBottom) {
+          c.translate(Math.sin(ang) * radius, centerY - Math.cos(ang) * radius);
+          c.rotate(ang);
+        } else {
+          c.translate(Math.sin(ang) * radius, centerY + Math.cos(ang) * radius);
+          c.rotate(-ang);
+        }
+        c.fillText(text[i], 0, 0);
+        c.restore();
+      }
+    };
+
+    // Bold arched "BARNABYS" filling the top banner above the straight divider
+    drawArchedText('BARNABYS', 34, 15.0, 0.78, 'bold 5.2px Georgia, "Times New Roman", serif', false);
+
+    // Small "THE" tucked beneath the bottle + bold sweeping "FAMILY INN" in the bottom banner
+    c.font = 'bold 2.8px Georgia, "Times New Roman", serif';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText('THE', 0, 11.4);
+    drawArchedText('FAMILY INN', 30, -12.6, 0.88, 'bold 4.4px Georgia, "Times New Roman", serif', true);
+
+    // Tiny ® registration mark tucked outside the lower-right banner wingtip
+    c.font = 'bold 2.4px Arial, sans-serif';
+    c.fillText('®', 16.4, 21.8);
+
     c.restore();
 
     c.restore();
