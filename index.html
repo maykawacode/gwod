@@ -31,30 +31,30 @@
 
 <script>
 // Guys without dates club — Top-Down Basement Rec Room Launcher
-// Zero dependencies: muted atmospheric Canvas 2D overhead scene with 4 interactive game hotspots.
+// Zero-dependency Canvas 2D overhead scene with cached static room & 4 interactive game hotspots.
 
 (() => {
   'use strict';
 
-  // Tight camera framing around the basement plan (~30% larger in the window)
+  // =========================================================================
+  // 1. CONFIGURATION & SCENE CONSTANTS
+  // =========================================================================
+
   const CAM = { x: 150, y: 36, w: 900, h: 604 };
   const TAU = Math.PI * 2;
   const MAX_DPR = 2;
   const MONO_FONT = '"Courier New", ui-monospace, monospace';
+  const SERIF_FONT = 'Georgia, "Times New Roman", serif';
   const TITLE_WHITE = '#e8e2d6';
-  const RED_ACTIVE = '#e83832';
 
   // Cohesive muted basement palette matching Cable TV & Feed the Fish
   const PALETTE = {
     wallCut: '#141210',
     wallWoodRim: '#3a2a1e',
     floorBase: '#272729',
-    floorMid: '#212123',
     floorDeep: '#18181a',
     leatherDark: '#261812',
     leatherMid: '#3d271d',
-    leatherWorn: '#5a3d2e',
-    leatherSheen: '#755340',
     woodDark: '#231710',
     woodMid: '#39261b',
     woodLight: '#4c3425',
@@ -64,52 +64,64 @@
     cableCream: '#666258'
   };
 
-  // ---- Four Interactive Game Hotspots (Tight Outlines + Bold Red Numbers) --
+  // Shared geometry referenced by both static cache and live animation overlays
+  const LAYOUT = {
+    bar: { x: 276, y: 324, w: 52, h: 214 },
+    tank: { x: 285, y: 336, w: 36, h: 66 },
+    asteroids: { x: 846, y: 254, w: 118, h: 72 },
+    lander: { x: 846, y: 466, w: 118, h: 90, deckX: 854, deckY: 438, deckW: 102, deckH: 28 },
+    table: { x: 446, y: 310, w: 204, h: 84 },
+    sideTable: { x: 735, y: 502, w: 70, h: 50, lampX: 780, lampY: 527 },
+    tvCenterX: 614
+  };
 
+  const OUTER_WALLS = [
+    [216, 202], [310, 202], [310, 142], [444, 142], [444, 202],
+    [494, 202], [494, 142], [734, 142], [734, 202], [984, 202],
+    [984, 574], [216, 574]
+  ];
+
+  const INNER_WALLS = [
+    [230, 216], [324, 216], [324, 156], [430, 156], [430, 216],
+    [508, 216], [508, 156], [720, 156], [720, 216], [970, 216],
+    [970, 560], [230, 560]
+  ];
+
+  const MINI_ROCKS = [
+    [[11, -11], [15, -9], [14, -5], [10, -6]],
+    [[-18, -10], [-14, -12], [-12, -8], [-16, -6]],
+    [[12, 9], [16, 10], [15, 13], [11, 12]]
+  ];
+
+  const NAV_KEYS = new Set(['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', ' ', 'Tab', 'Backspace']);
+
+  // Four interactive game hotspots with tight silhouettes and centered bold red numbers
   const HOTSPOTS = [
     {
-      key: '1',
-      id: 'asteroids',
-      href: './asteriods/index.html',
+      key: '1', id: 'asteroids', href: './asteriods/index.html',
       box: { x: 842, y: 250, w: 126, h: 80 },
       badge: { x: 905, y: 290, tilt: -0.14 },
-      traceOutline(c) {
-        roundedRectPath(c, 842.5, 250.5, 125, 79, 10.5);
-      }
+      traceOutline(c) { roundedRectPath(c, 842.5, 250.5, 125, 79, 10.5); }
     },
     {
-      key: '2',
-      id: 'lunar',
-      href: './lunar%20lander/index.html',
+      key: '2', id: 'lunar', href: './lunar%20lander/index.html',
       box: { x: 842, y: 434, w: 126, h: 126 },
       badge: { x: 905, y: 497, tilt: 0.12 },
       traceOutline(c) {
-        c.beginPath();
-        c.moveTo(850.5, 434.5);
-        c.lineTo(959.5, 434.5);
-        c.lineTo(959.5, 462.5);
-        c.lineTo(967.5, 462.5);
-        c.lineTo(967.5, 559.5);
-        c.lineTo(842.5, 559.5);
-        c.lineTo(842.5, 462.5);
-        c.lineTo(850.5, 462.5);
-        c.closePath();
+        tracePoly(c, [
+          [850.5, 434.5], [959.5, 434.5], [959.5, 462.5], [967.5, 462.5],
+          [967.5, 559.5], [842.5, 559.5], [842.5, 462.5], [850.5, 462.5]
+        ]);
       }
     },
     {
-      key: '3',
-      id: 'fish',
-      href: './feed%20the%20fish/index.html',
+      key: '3', id: 'fish', href: './feed%20the%20fish/index.html',
       box: { x: 281, y: 332, w: 44, h: 74 },
       badge: { x: 303, y: 369, tilt: -0.11 },
-      traceOutline(c) {
-        roundedRectPath(c, 281.5, 332.5, 43, 73, 4);
-      }
+      traceOutline(c) { roundedRectPath(c, 281.5, 332.5, 43, 73, 4); }
     },
     {
-      key: '4',
-      id: 'tv',
-      href: './cable%20tv/index.html',
+      key: '4', id: 'tv', href: './cable%20tv/index.html',
       box: { x: 534, y: 162, w: 160, h: 64 },
       badge: { x: 614, y: 193, tilt: 0.13 },
       traceOutline(c) {
@@ -127,14 +139,59 @@
     }
   ];
 
-  // Hoisted static miniature rocks for the Asteroids cocktail screen
-  const MINI_ROCKS = [
-    [[11, -11], [15, -9], [14, -5], [10, -6]],
-    [[-18, -10], [-14, -12], [-12, -8], [-16, -6]],
-    [[12, 9], [16, 10], [15, 13], [11, 12]]
-  ];
+  // =========================================================================
+  // 2. STATE & VIEWPORT TRANSFORM
+  // =========================================================================
 
-  // Deterministic PRNG so floor scuffs, leather wear & dust specks stay identical across resizes
+  const canvas = document.getElementById('plan');
+  const ctx = canvas.getContext('2d');
+  const roomCanvas = document.createElement('canvas');
+  const rctx = roomCanvas.getContext('2d');
+  const SUPPORTS_CTX_FILTER = typeof rctx.filter === 'string';
+
+  const state = {
+    viewW: window.innerWidth,
+    viewH: window.innerHeight,
+    dpr: Math.min(window.devicePixelRatio || 1, MAX_DPR),
+    worldScale: 1,
+    worldOffsetX: 0,
+    worldOffsetY: 0,
+    roomDirty: true,
+    resizeRaf: 0,
+    loopRaf: 0,
+    lastTime: 0,
+    elapsed: 0,
+    hoveredId: null,
+    selectedIdx: -1,
+    pointerInRoom: false,
+    revealAlpha: 0
+  };
+
+  function screenToWorld(sx, sy) {
+    return { x: (sx - state.worldOffsetX) / state.worldScale, y: (sy - state.worldOffsetY) / state.worldScale };
+  }
+
+  function resize() {
+    state.viewW = window.innerWidth;
+    state.viewH = window.innerHeight;
+    state.dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+    state.worldScale = Math.min(state.viewW / CAM.w, state.viewH / CAM.h);
+    state.worldOffsetX = (state.viewW - CAM.w * state.worldScale) / 2 - CAM.x * state.worldScale;
+    state.worldOffsetY = (state.viewH - CAM.h * state.worldScale) / 2 - CAM.y * state.worldScale;
+
+    canvas.width = Math.max(1, Math.round(state.viewW * state.dpr));
+    canvas.height = Math.max(1, Math.round(state.viewH * state.dpr));
+    canvas.style.width = `${state.viewW}px`;
+    canvas.style.height = `${state.viewH}px`;
+    ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+    state.roomDirty = true;
+  }
+
+  // =========================================================================
+  // 3. PURE MATH & CANVAS PRIMITIVES
+  // =========================================================================
+
+  // Deterministic PRNG so floor scuffs, pizza crumbs & dust stay identical across resizes
   function makeRng(seed) {
     let a = seed >>> 0;
     return () => {
@@ -145,62 +202,26 @@
     };
   }
 
-  // ---- Canvas, Offscreen Room Cache & Coordinate Transform ----------------
-
-  const canvas = document.getElementById('plan');
-  const ctx = canvas.getContext('2d');
-  // Static overhead room (worn floor, walls, leather furniture, dusty Lander, bar & pizza) cached on resize
-  const roomCanvas = document.createElement('canvas');
-  const rctx = roomCanvas.getContext('2d');
-  const SUPPORTS_CTX_FILTER = typeof rctx.filter === 'string';
-
-  let viewW = window.innerWidth;
-  let viewH = window.innerHeight;
-  let dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
-  let worldScale = 1;
-  let worldOffsetX = 0;
-  let worldOffsetY = 0;
-  let roomDirty = true;
-  let resizeRaf = 0;
-
-  let hoveredId = null;
-  let selectedIdx = -1;
-  let pointerInRoom = false;
-  let revealAlpha = 0;
-  let frame = 0;
-
-  function screenToWorld(sx, sy) {
-    return {
-      x: (sx - worldOffsetX) / worldScale,
-      y: (sy - worldOffsetY) / worldScale
-    };
+  function linGrad(c, x0, y0, x1, y1, stops) {
+    const g = c.createLinearGradient(x0, y0, x1, y1);
+    for (const [o, col] of stops) g.addColorStop(o, col);
+    return g;
   }
 
-  function resize() {
-    viewW = window.innerWidth;
-    viewH = window.innerHeight;
-    dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
-    worldScale = Math.min(viewW / CAM.w, viewH / CAM.h);
-    worldOffsetX = (viewW - CAM.w * worldScale) / 2 - CAM.x * worldScale;
-    worldOffsetY = (viewH - CAM.h * worldScale) / 2 - CAM.y * worldScale;
-
-    canvas.width = Math.max(1, Math.round(viewW * dpr));
-    canvas.height = Math.max(1, Math.round(viewH * dpr));
-    canvas.style.width = viewW + 'px';
-    canvas.style.height = viewH + 'px';
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    roomDirty = true;
+  function radGrad(c, x0, y0, r0, x1, y1, r1, stops) {
+    const g = c.createRadialGradient(x0, y0, r0, x1, y1, r1);
+    for (const [o, col] of stops) g.addColorStop(o, col);
+    return g;
   }
 
-  window.addEventListener('resize', () => {
-    if (resizeRaf) return;
-    resizeRaf = requestAnimationFrame(() => {
-      resizeRaf = 0;
-      resize();
-    });
-  });
-
-  // ---- Vector & Material Helpers ------------------------------------------
+  function tracePoly(c, pts, ox = 0, oy = 0) {
+    c.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      if (i === 0) c.moveTo(pts[i][0] + ox, pts[i][1] + oy);
+      else c.lineTo(pts[i][0] + ox, pts[i][1] + oy);
+    }
+    c.closePath();
+  }
 
   function roundedRectPath(c, x, y, w, h, r) {
     c.beginPath();
@@ -216,115 +237,657 @@
     c.closePath();
   }
 
+  function drawCircle(c, x, y, r, fill, stroke, lw) {
+    c.beginPath();
+    c.arc(x, y, r, 0, TAU);
+    if (fill) { c.fillStyle = fill; c.fill(); }
+    if (stroke) { c.strokeStyle = stroke; if (lw) c.lineWidth = lw; c.stroke(); }
+  }
+
+  function drawBox(c, x, y, w, h, fill, stroke, lw) {
+    if (fill) { c.fillStyle = fill; c.fillRect(x, y, w, h); }
+    if (stroke) { c.strokeStyle = stroke; if (lw) c.lineWidth = lw; c.strokeRect(x, y, w, h); }
+  }
+
   function drawSoftBlotch(c, x, y, rx, ry, rot, r, g, b, alpha) {
     c.save();
     c.translate(x, y);
     c.rotate(rot);
     c.scale(1, ry / rx);
-    const grad = c.createRadialGradient(0, 0, rx * 0.1, 0, 0, rx);
-    grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha})`);
-    grad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, ${(alpha * 0.45).toFixed(3)})`);
-    grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-    c.fillStyle = grad;
-    c.beginPath();
-    c.arc(0, 0, rx, 0, TAU);
-    c.fill();
+    drawCircle(c, 0, 0, rx, radGrad(c, 0, 0, rx * 0.1, 0, 0, rx, [
+      [0, `rgba(${r}, ${g}, ${b}, ${alpha})`],
+      [0.55, `rgba(${r}, ${g}, ${b}, ${(alpha * 0.45).toFixed(3)})`],
+      [1, `rgba(${r}, ${g}, ${b}, 0)`]
+    ]));
     c.restore();
   }
 
-  function traceOuterWalls(c) {
+  function drawStarburst(c, sx, sy, rx, ry, spikes, fill, stroke) {
     c.beginPath();
-    c.moveTo(216, 202);
-    c.lineTo(310, 202);
-    c.lineTo(310, 142);
-    c.lineTo(444, 142);
-    c.lineTo(444, 202);
-    c.lineTo(494, 202);
-    c.lineTo(494, 142);
-    c.lineTo(734, 142);
-    c.lineTo(734, 202);
-    c.lineTo(984, 202);
-    c.lineTo(984, 574);
-    c.lineTo(216, 574);
+    for (let i = 0; i < spikes * 2; i++) {
+      const a = (i / (spikes * 2)) * TAU - Math.PI / 2;
+      const m = i % 2 === 0 ? 1 : 0.64;
+      const px = sx + Math.cos(a) * rx * m, py = sy + Math.sin(a) * ry * m;
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    }
     c.closePath();
+    c.fillStyle = fill;
+    c.fill();
+    if (stroke) { c.strokeStyle = stroke; c.lineWidth = 0.35; c.stroke(); }
   }
 
-  function traceInnerRoom(c) {
+  function drawArchedText(c, text, radius, centerY, spanRad, font, flipBottom) {
+    c.font = font;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    const n = text.length;
+    for (let i = 0; i < n; i++) {
+      const ang = (n > 1 ? i / (n - 1) - 0.5 : 0) * spanRad;
+      c.save();
+      c.translate(Math.sin(ang) * radius, centerY + (flipBottom ? 1 : -1) * Math.cos(ang) * radius);
+      c.rotate(flipBottom ? -ang : ang);
+      c.fillText(text[i], 0, 0);
+      c.restore();
+    }
+  }
+
+  function fillWornLeather(c, x, y, w, h, radius, su, wearCx, wearCy) {
+    const trace = () => (radius > 0 ? roundedRectPath(c, x, y, w, h, radius) : (c.beginPath(), c.rect(x, y, w, h)));
+    trace();
+    c.fillStyle = linGrad(c, x, y, x + w * 0.35, y + h, [
+      [0, PALETTE.leatherMid], [0.5, '#332017'], [1, PALETTE.leatherDark]
+    ]);
+    c.fill();
+    c.strokeStyle = '#170e0a';
+    c.lineWidth = 1.25 * su;
+    c.stroke();
+
+    c.save();
+    trace();
+    c.clip();
+    drawSoftBlotch(c, wearCx, wearCy, Math.max(w, h) * 0.44, Math.min(w, h) * 0.42, -0.2, 128, 92, 70, 0.22);
+    c.strokeStyle = 'rgba(142, 102, 78, 0.22)';
+    c.lineWidth = 1.0 * su;
     c.beginPath();
-    c.moveTo(230, 216);
-    c.lineTo(324, 216);
-    c.lineTo(324, 156);
-    c.lineTo(430, 156);
-    c.lineTo(430, 216);
-    c.lineTo(508, 216);
-    c.lineTo(508, 156);
-    c.lineTo(720, 156);
-    c.lineTo(720, 216);
-    c.lineTo(970, 216);
-    c.lineTo(970, 560);
-    c.lineTo(230, 560);
+    c.moveTo(x + 4, y + 2);
+    c.lineTo(x + w - 4, y + 2);
+    c.stroke();
+    c.restore();
+  }
+
+  // =========================================================================
+  // 4. TABLETOP & BAR PROPS (MAGAZINES, NAPA BOX, BARNABY'S PIZZA)
+  // =========================================================================
+
+  function drawMagazine(c, x, y, w, h, rot, coverColor, accentColor, su) {
+    const hw = w / 2, hh = h / 2;
+    c.save();
+    c.translate(x, y);
+    c.rotate(rot);
+
+    drawBox(c, -hw + 1.5, -hh + 2, w, h, 'rgba(6, 4, 3, 0.42)');
+    drawBox(c, -hw, -hh, w, h, coverColor, 'rgba(28, 24, 20, 0.72)', 0.85 * su);
+
+    const pad = Math.max(2.5, Math.min(w, h) * 0.11);
+    const mastH = Math.max(3.2, h * 0.13);
+    drawBox(c, -hw + pad, -hh + pad, w - pad * 2, mastH, accentColor);
+    drawBox(c, -hw + pad, -hh + pad + mastH + 2, w - pad * 2, Math.max(4, h - pad * 2 - mastH - 3), 'rgba(22, 20, 18, 0.28)');
+    c.restore();
+  }
+
+  function drawNapaBox(c, x, y, w, h, rot, su) {
+    const hw = w / 2, hh = h / 2;
+    c.save();
+    c.translate(x, y);
+    c.rotate(rot);
+
+    // Deeper cast shadow, dark cardboard thickness rim & aged cream lid
+    drawBox(c, -hw + 2.8, -hh + 3.4, w, h, 'rgba(5, 3, 2, 0.56)');
+    drawBox(c, -hw + 1.2, -hh + 1.4, w, h, '#4f483b');
+    drawBox(c, -hw, -hh, w, h, linGrad(c, -hw, -hh, hw, hh, [
+      [0, '#beb7a4'], [0.55, '#ada591'], [1, '#968e7b']
+    ]), '#3c362c', 0.95 * su);
+
+    c.save();
+    c.beginPath();
+    c.rect(-hw, -hh, w, h);
+    c.clip();
+
+    // Tuck-flap creases & top thumb-notch
+    c.strokeStyle = 'rgba(52, 44, 34, 0.34)';
+    c.lineWidth = 0.65 * su;
+    c.beginPath();
+    c.moveTo(-hw + 1, -hh + 4.2); c.lineTo(hw - 1, -hh + 4.2);
+    c.moveTo(-hw + 1, hh - 4.2); c.lineTo(hw - 1, hh - 4.2);
+    c.stroke();
+    c.fillStyle = 'rgba(42, 36, 28, 0.42)';
+    c.beginPath();
+    c.arc(0, -hh + 4.2, 2.4, 0, Math.PI);
+    c.fill();
+
+    // Classic NAPA blue bands & yellow pinstripes
+    drawBox(c, -hw, -hh + 4.5, w, 5.2, '#1e3a6e');
+    drawBox(c, -hw, hh - 9.2, w, 5.0, '#1e3a6e');
+    drawBox(c, -hw, -hh + 9.7, w, 1.3, '#c5a43a');
+    drawBox(c, -hw, hh - 10.5, w, 1.3, '#c5a43a');
+
+    // Wide horizontal NAPA yellow hexagon emblem
+    const hy = -4.2, hrx = 16.4, hry = 8.4;
+    const traceHex = (rx, ry) => tracePoly(c, [
+      [-rx, hy], [-rx * 0.56, hy - ry], [rx * 0.56, hy - ry],
+      [rx, hy], [rx * 0.56, hy + ry], [-rx * 0.56, hy + ry]
+    ]);
+    traceHex(hrx, hry);
+    c.fillStyle = '#cca93b';
+    c.fill();
+    c.strokeStyle = '#183261';
+    c.lineWidth = 1.65 * su;
+    c.stroke();
+
+    traceHex(hrx - 1.9, hry - 1.4);
+    c.strokeStyle = 'rgba(24, 50, 97, 0.55)';
+    c.lineWidth = 0.5 * su;
+    c.stroke();
+
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillStyle = '#152c57';
+    c.font = '900 8.2px "Arial Black", "Helvetica Neue", Arial, sans-serif';
+    c.fillText('NAPA', 0, hy + 0.5);
+    c.fillStyle = '#193363';
+    c.font = 'bold 4.8px "Helvetica Neue", Arial, sans-serif';
+    c.fillText('AUTO PARTS', 0, 8.6);
+
+    drawBox(c, -13.5, 13.0, 11.5, 1.4, 'rgba(42, 38, 32, 0.45)');
+    drawBox(c, 0.5, 13.0, 13.0, 1.4, 'rgba(42, 38, 32, 0.45)');
+
+    // Smudged greasy motor-oil fingerprints around grip edges & label
+    const prints = [
+      [14.5, -1.2, 5.2, 6.8, -0.35, 1.00, -3.4, 2.0],
+      [-15.8, -9.2, 4.4, 5.4, 0.28, 0.90, 2.8, 1.2],
+      [-15.2, 5.0, 4.2, 5.2, 0.20, 0.84, 2.2, 1.8],
+      [10.2, -21.2, 4.6, 5.5, -0.48, 0.92, -2.4, 3.0],
+      [-8.2, 16.5, 5.0, 5.8, 0.42, 0.86, 3.0, -1.4],
+      [12.2, 19.8, 4.0, 4.8, -0.24, 0.74, -1.8, -1.4]
+    ];
+    for (const [px, py, rx, ry, ang, str, dx, dy] of prints) {
+      drawSoftBlotch(c, px + dx * 0.35, py + dy * 0.35, rx * 1.55, ry * 1.5, ang, 54, 42, 24, 0.28 * str);
+      drawSoftBlotch(c, px + dx, py + dy, rx * 1.05, ry * 0.85, ang, 24, 20, 16, 0.32 * str);
+      drawSoftBlotch(c, px, py, rx, ry, ang, 18, 15, 12, 0.52 * str);
+      c.save();
+      c.translate(px, py);
+      c.rotate(ang);
+      c.strokeStyle = `rgba(12, 10, 8, ${(0.44 * str).toFixed(2)})`;
+      c.lineWidth = 0.45 * su;
+      for (let i = 0; i < 4; i++) {
+        const s = 0.34 + i * 0.21;
+        c.beginPath();
+        c.ellipse(0, 0, rx * s, ry * s, 0, -2.35, 1.45);
+        c.stroke();
+      }
+      c.restore();
+    }
+
+    drawSoftBlotch(c, hw - 4, -hh + 6, 12, 10, -0.3, 30, 24, 18, 0.20);
+    drawSoftBlotch(c, -hw + 5, hh - 6, 13, 10, 0.3, 30, 24, 18, 0.18);
+    c.restore();
+    c.restore();
+  }
+
+  function drawBarnabysLogo(c) {
+    const ink = 'rgba(116, 44, 38, 0.60)';
+    c.strokeStyle = ink;
+    c.fillStyle = ink;
+    c.lineJoin = 'round';
+    c.lineCap = 'round';
+
+    const traceCrest = () => {
+      c.beginPath();
+      c.moveTo(-17.4, -21.2);
+      c.bezierCurveTo(-10.2, -22.2, -5.6, -27.4, 0, -27.4);
+      c.bezierCurveTo(5.6, -27.4, 10.2, -22.2, 17.4, -21.2);
+      c.lineTo(13.4, -14.8);
+      c.lineTo(13.4, 8.6);
+      c.quadraticCurveTo(13.6, 12.2, 17.6, 13.8);
+      c.lineTo(14.8, 19.6);
+      c.bezierCurveTo(8.8, 21.0, 4.8, 26.8, 0, 26.8);
+      c.bezierCurveTo(-4.8, 26.8, -8.8, 21.0, -14.8, 19.6);
+      c.lineTo(-17.6, 13.8);
+      c.quadraticCurveTo(-13.6, 12.2, -13.4, 8.6);
+      c.lineTo(-13.4, -14.8);
+      c.closePath();
+    };
+
+    // Unbroken double signboard outline
+    c.lineWidth = 1.15;
+    traceCrest();
+    c.stroke();
+    c.save();
+    c.scale(0.89, 0.925);
+    c.lineWidth = 0.78;
+    traceCrest();
+    c.stroke();
+    c.restore();
+
+    // Banner dividers & inward wood-plank ticks
+    c.lineWidth = 0.8;
+    c.beginPath();
+    c.moveTo(-11.9, -13.9); c.lineTo(11.9, -13.9);
+    c.moveTo(-11.9, 8.4); c.quadraticCurveTo(0, 6.4, 11.9, 8.4);
+    c.stroke();
+
+    c.lineWidth = 0.65;
+    c.beginPath();
+    for (const [ty, len] of [[-11.2, 3.2], [-6.8, 4.0], [-2.2, 3.0], [2.2, 3.8], [5.8, 3.0]]) {
+      c.moveTo(-11.9, ty); c.lineTo(-11.9 + len, ty);
+      c.moveTo(11.9, ty - 0.3); c.lineTo(11.9 - len, ty - 0.3);
+    }
+    c.stroke();
+
+    // Upright tavern wine bottle with oval "B" monogram & pedestal base
+    c.lineWidth = 1.0;
+    c.beginPath();
+    c.moveTo(-1.9, -12.6);
+    c.lineTo(1.9, -12.6);
+    c.lineTo(1.5, -11.3);
+    c.lineTo(1.55, -5.8);
+    c.bezierCurveTo(6.2, -4.4, 6.8, 3.4, 3.8, 5.5);
+    c.quadraticCurveTo(0, 6.4, -3.8, 5.5);
+    c.bezierCurveTo(-6.8, 3.4, -6.2, -4.4, -1.55, -5.8);
+    c.lineTo(-1.5, -11.3);
     c.closePath();
+    c.stroke();
+
+    c.lineWidth = 0.65;
+    c.beginPath();
+    c.moveTo(-1.6, -11.2); c.lineTo(1.6, -11.2);
+    c.moveTo(-2.6, 5.8); c.lineTo(-3.2, 7.2); c.lineTo(3.2, 7.2); c.lineTo(2.6, 5.8);
+    c.stroke();
+
+    c.lineWidth = 0.72;
+    c.beginPath();
+    c.ellipse(0, 0.8, 3.4, 2.2, 0, 0, TAU);
+    c.stroke();
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.font = `bold 3.6px ${SERIF_FONT}`;
+    c.fillText('B', 0, 1.0);
+
+    // Arched "BARNABYS" & "THE FAMILY INN" banners + ®
+    drawArchedText(c, 'BARNABYS', 34, 15.0, 0.78, `bold 5.2px ${SERIF_FONT}`, false);
+    c.font = `bold 2.8px ${SERIF_FONT}`;
+    c.fillText('THE', 0, 11.4);
+    drawArchedText(c, 'FAMILY INN', 30, -12.6, 0.88, `bold 4.4px ${SERIF_FONT}`, true);
+    c.font = 'bold 2.4px Arial, sans-serif';
+    c.fillText('®', 16.4, 21.8);
   }
 
-  function activeHotspot() {
-    if (hoveredId) return HOTSPOTS.find((h) => h.id === hoveredId) || null;
-    if (selectedIdx >= 0) return HOTSPOTS[selectedIdx] || null;
-    return null;
+  function drawBarnabysPizzaBox(c, su) {
+    const ps = 66, halfPs = ps / 2;
+    const rng = makeRng(4412);
+    c.save();
+    c.translate(524, 352);
+    c.rotate(0.21);
+
+    // Base shadow, kraft box & greasy recessed interior
+    drawBox(c, -halfPs + 2.5, -halfPs + 3.5, ps, ps, 'rgba(6, 4, 2, 0.50)');
+    drawBox(c, -halfPs, -halfPs, ps, ps, '#a38b66', '#5a4932', 1.1 * su);
+    drawBox(c, -halfPs + 2.5, -halfPs + 2.5, ps - 5, ps - 5, '#8b7553');
+    drawBox(c, -halfPs + 3, -halfPs + 3, ps - 6, ps - 6, null, 'rgba(32, 22, 12, 0.42)', 2.0 * su);
+
+    drawSoftBlotch(c, 0, 0, 29, 28, 0.2, 66, 48, 24, 0.50);
+    drawSoftBlotch(c, 14, -8, 13, 11, -0.3, 58, 42, 20, 0.34);
+    drawSoftBlotch(c, 12, 12, 12, 10, 0.4, 58, 42, 20, 0.30);
+    for (let i = 0; i < 26; i++) {
+      const cx = (rng() - 0.5) * (ps - 12), cy = (rng() - 0.5) * (ps - 12);
+      c.fillStyle = rng() > 0.35 ? 'rgba(176, 134, 72, 0.58)' : 'rgba(92, 42, 24, 0.48)';
+      c.fillRect(cx, cy, 0.9 + rng() * 1.1, 0.8 + rng() * 1.0);
+    }
+
+    // Thin-crust tavern-cut pizza clipped to a 4x4 grid with 5 pulled edge pieces
+    const pr = 29.8, innerR = pr - 3.6, step = 12.2;
+    const missing = new Set(['3,0', '3,1', '3,2', '2,3', '0,3']);
+    const bounds = [-pr - 2, -step, 0, step, pr + 2];
+    const traceRemaining = () => {
+      c.beginPath();
+      for (let gx = 0; gx < 4; gx++) {
+        for (let gy = 0; gy < 4; gy++) {
+          if (!missing.has(`${gx},${gy}`)) {
+            c.rect(bounds[gx], bounds[gy], bounds[gx + 1] - bounds[gx], bounds[gy + 1] - bounds[gy]);
+          }
+        }
+      }
+    };
+
+    c.save();
+    c.translate(1.4, 1.8);
+    traceRemaining();
+    c.clip();
+    drawCircle(c, 0, 0, pr, 'rgba(26, 16, 8, 0.55)');
+    c.restore();
+
+    // Layered baked pie (crust -> marinara -> mozzarella -> pepperoni & sausage -> tavern cuts)
+    c.save();
+    traceRemaining();
+    c.clip();
+
+    drawCircle(c, 0, 0, pr, radGrad(c, 0, 0, innerR - 2, 0, 0, pr, [
+      [0, '#c69750'], [0.58, '#ab7835'], [0.88, '#875622'], [1, '#5c3614']
+    ]));
+    for (let i = 0; i < 18; i++) {
+      const a = (i / 18) * TAU + rng() * 0.25, br = innerR + 1.2 + rng() * 2.0;
+      drawSoftBlotch(c, Math.cos(a) * br, Math.sin(a) * br, 2.6, 1.6, a, 76, 42, 16, 0.45);
+    }
+
+    drawCircle(c, 0, 0, innerR + 0.4, radGrad(c, 0, 0, 6, 0, 0, innerR + 0.6, [
+      [0, '#7d281a'], [0.82, '#8f301e'], [1, '#681f13']
+    ]));
+    drawCircle(c, 0, 0, innerR - 0.8, radGrad(c, -3, -3, 3, 0, 0, innerR - 0.8, [
+      [0, '#d8b770'], [0.65, '#c79e54'], [1, '#b1833c']
+    ]));
+
+    for (let i = 0; i < 24; i++) {
+      const a = rng() * TAU, d = Math.sqrt(rng()) * (innerR - 3);
+      const px = Math.cos(a) * d, py = Math.sin(a) * d, kind = rng();
+      if (kind < 0.42) drawSoftBlotch(c, px, py, 3.8 + rng() * 3.5, 2.8 + rng() * 2.4, a, 224, 196, 132, 0.34);
+      else if (kind < 0.78) drawSoftBlotch(c, px, py, 2.6 + rng() * 2.4, 2.0 + rng() * 1.8, a, 148, 92, 34, 0.36);
+      else drawSoftBlotch(c, px, py, 2.4 + rng() * 2.0, 2.0 + rng() * 1.5, a, 134, 46, 28, 0.38);
+    }
+
+    const pepSpots = [
+      [-17, -11], [-6, -18], [-19, 3], [-7, 6], [-16, 15],
+      [-5, -6], [5, -17], [6, 5], [16, -7], [-5, 18], [5, -5], [-17, -2]
+    ];
+    for (const [dx, dy] of pepSpots) {
+      drawCircle(c, dx, dy, 2.5, '#4e160f');
+      drawCircle(c, dx - 0.25, dy - 0.25, 1.9, '#8a3022');
+      drawCircle(c, dx - 0.7, dy - 0.7, 0.65, 'rgba(225, 165, 128, 0.28)');
+    }
+
+    for (let i = 0; i < 22; i++) {
+      const a = rng() * TAU, d = Math.sqrt(rng()) * (innerR - 3.5);
+      c.fillStyle = rng() > 0.45 ? '#593722' : 'rgba(46, 62, 32, 0.62)';
+      c.beginPath();
+      c.ellipse(Math.cos(a) * d, Math.sin(a) * d, 1.1 + rng() * 0.9, 0.8 + rng() * 0.7, a, 0, TAU);
+      c.fill();
+    }
+
+    c.strokeStyle = 'rgba(64, 34, 14, 0.62)';
+    c.lineWidth = 0.9 * su;
+    c.beginPath();
+    for (const off of [-step, 0, step]) {
+      c.moveTo(off, -pr); c.lineTo(off, pr);
+      c.moveTo(-pr, off); c.lineTo(pr, off);
+    }
+    c.stroke();
+    c.restore();
+
+    // 3D hinged lid opening upward toward the viewer
+    const lidW = 35, flare = 5.5;
+    const lidPoly = [[0, -halfPs], [-lidW, -halfPs - flare], [-lidW, halfPs + flare], [0, halfPs]];
+    c.save();
+    c.translate(-halfPs, 0);
+
+    c.fillStyle = 'rgba(6, 4, 2, 0.52)';
+    tracePoly(c, [[0, -halfPs + 2], [-lidW - 9, -halfPs - flare + 6], [-lidW - 9, halfPs + flare + 6], [0, halfPs + 4]]);
+    c.fill();
+
+    drawBox(c, 0, -halfPs + 2, 14, ps - 4, linGrad(c, 0, 0, 14, 0, [[0, 'rgba(18, 12, 6, 0.46)'], [1, 'rgba(18, 12, 6, 0)']]));
+
+    c.fillStyle = linGrad(c, 0, 0, -lidW, 0, [
+      [0, '#5a4e3b'], [0.32, '#766850'], [0.82, '#8b7b60'], [1, '#96866a']
+    ]);
+    c.strokeStyle = '#433625';
+    c.lineWidth = 1.05 * su;
+    tracePoly(c, lidPoly);
+    c.fill();
+    c.stroke();
+
+    c.fillStyle = '#685942';
+    tracePoly(c, [
+      [-lidW, -halfPs - flare], [-lidW - 3.2, -halfPs - flare + 2.5],
+      [-lidW - 3.2, halfPs + flare - 2.5], [-lidW, halfPs + flare]
+    ]);
+    c.fill();
+    c.stroke();
+
+    c.strokeStyle = 'rgba(204, 188, 156, 0.28)';
+    c.lineWidth = 1.2 * su;
+    c.beginPath();
+    c.moveTo(-lidW + 0.5, -halfPs - flare + 1); c.lineTo(-lidW + 0.5, halfPs + flare - 1);
+    c.stroke();
+
+    c.strokeStyle = 'rgba(34, 24, 14, 0.65)';
+    c.lineWidth = 1.4 * su;
+    c.beginPath();
+    c.moveTo(0, -halfPs); c.lineTo(0, halfPs);
+    c.stroke();
+
+    // Upright Barnaby's crest stamped & clipped to the angled lid
+    c.save();
+    tracePoly(c, lidPoly);
+    c.clip();
+    c.translate(-lidW * 0.51, 0);
+    c.scale(0.82, 1.06);
+    drawBarnabysLogo(c);
+    c.restore();
+
+    c.restore();
+    c.restore();
   }
 
-  // ---- Static Cached Top-Down Basement Scene (Built Once Per Resize) ------
+  function drawFordTraderMagazine(c, su) {
+    const mw = 38, mh = 50, hw = mw / 2, hh = mh / 2;
+    c.save();
+    c.translate(622, 344);
+    c.rotate(0.18);
+    c.scale(1.265, 1.265);
 
-  // 1. Dark, neutral-gray worn basement floor + peering-in cut walls fading to pure black outside
+    drawBox(c, -hw + 1.8, -hh + 2.2, mw, mh, 'rgba(6, 4, 3, 0.50)');
+    drawBox(c, -hw, -hh, mw, mh, linGrad(c, -hw, -hh, hw, hh, [
+      [0, '#184a3b'], [0.55, '#133e31'], [1, '#0e3026']
+    ]), 'rgba(18, 22, 18, 0.85)', 0.8 * su);
+
+    c.save();
+    c.beginPath();
+    c.rect(-hw, -hh, mw, mh);
+    c.clip();
+
+    // Worn spine crease & top-left crimson corner ribbon
+    drawBox(c, -hw, -hh, 1.1, mh, 'rgba(218, 214, 198, 0.14)');
+    c.fillStyle = '#a4382c';
+    tracePoly(c, [[-hw, -hh], [-hw + 8.6, -hh], [-hw, -hh + 8.6]]);
+    c.fill();
+    drawBox(c, -hw + 1.4, -hh + 1.9, 3.2, 0.55, 'rgba(235, 226, 206, 0.72)');
+    drawBox(c, -hw + 1.0, -hh + 3.0, 2.4, 0.55, 'rgba(235, 226, 206, 0.72)');
+
+    // Masthead
+    c.fillStyle = '#d6bf70';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.font = `italic bold 2.6px ${SERIF_FONT}`;
+    c.fillText('Classic', 0.4, -hh + 2.2);
+    c.font = 'bold 1.65px Georgia, serif';
+    c.fillText('AUGUST 1993', 13.0, -hh + 1.9);
+    c.font = `bold 4.7px ${SERIF_FONT}`;
+    c.fillText('FORD TRADER', 0.5, -hh + 5.5);
+
+    // Cream "AUTO TRADER" badge + overlapping yellow "$29.95" starburst
+    c.fillStyle = '#cfc6b0';
+    roundedRectPath(c, -hw + 1.7, -hh + 8.2, 12.6, 5.4, 1.2);
+    c.fill();
+    c.fillStyle = '#a62c24';
+    c.font = '900 2.35px "Arial Black", Arial, sans-serif';
+    c.fillText('AUTO', -hw + 8.0, -hh + 9.9);
+    c.fillText('TRADER', -hw + 8.0, -hh + 12.1);
+    drawBox(c, -hw + 2.5, -hh + 13.9, 10.8, 0.55, '#1b1d1c');
+
+    drawStarburst(c, -hw + 5.1, -hh + 14.5, 3.8, 3.6, 14, '#d8be52', '#1c1812');
+    drawBox(c, -hw + 3.4, -hh + 13.2, 3.4, 0.65, '#9e261e');
+    drawBox(c, -hw + 3.0, -hh + 14.5, 4.2, 1.0, '#9e261e');
+
+    // Hero red 1967/68 Shelby Mustang fastback (upper right)
+    c.fillStyle = 'rgba(6, 12, 10, 0.55)';
+    c.beginPath();
+    c.ellipse(6.4, -10.8, 10.6, 1.5, -0.05, 0, TAU);
+    c.fill();
+
+    c.fillStyle = '#b9342a';
+    c.strokeStyle = '#381210';
+    c.lineWidth = 0.45;
+    tracePoly(c, [
+      [-4.4, -12.6], [-3.8, -13.6], [2.4, -14.2], [6.0, -16.1], [11.0, -16.0],
+      [16.0, -14.2], [17.1, -13.7], [16.7, -11.8], [14.5, -11.4], [-2.2, -10.9], [-4.2, -11.6]
+    ]);
+    c.fill();
+    c.stroke();
+
+    c.fillStyle = '#1e272b';
+    tracePoly(c, [[3.2, -14.2], [6.1, -15.7], [10.8, -15.6], [12.2, -14.2]]);
+    c.fill();
+    c.strokeStyle = 'rgba(218, 224, 224, 0.65)';
+    c.beginPath();
+    c.moveTo(6.4, -15.6); c.lineTo(7.1, -14.2);
+    c.stroke();
+
+    c.strokeStyle = '#dcd7c8';
+    c.lineWidth = 0.55;
+    c.beginPath();
+    c.moveTo(3.5, -11.5); c.lineTo(11.3, -11.9);
+    c.stroke();
+    drawBox(c, -4.6, -12.1, 3.6, 0.6, '#d4d4cc');
+
+    for (const [wx, wy] of [[1.4, -11.1], [13.5, -11.8]]) {
+      drawCircle(c, wx, wy, 1.85, '#121314');
+      drawCircle(c, wx, wy, 0.92, '#cfd1cc');
+    }
+
+    // "NATIONAL EDITION" + "$3.50" divider
+    c.fillStyle = '#d6bf70';
+    c.font = 'bold 1.85px Arial, sans-serif';
+    c.fillText('NATIONAL EDITION', 0.5, -hh + 16.5);
+    c.font = 'bold 1.6px Arial, sans-serif';
+    c.fillText('$3.50', hw - 3.6, -hh + 16.5);
+
+    // 2x2 classifieds photo grid ('83 Mustang, '65 T-Bird, '70 Boss 302, '91 A/C Cobra)
+    const gridCards = [
+      { col: 0, row: 0, sky: '#363c36', ground: '#6d6b64', kind: 'fox83' },
+      { col: 1, row: 0, sky: '#49433b', ground: '#323436', kind: 'tbird65' },
+      { col: 0, row: 1, sky: '#555249', ground: '#455f38', kind: 'boss70' },
+      { col: 1, row: 1, sky: '#4e4d44', ground: '#47613a', kind: 'cobra91' }
+    ];
+    const gx0 = -hw + 1.8, gy0 = -hh + 17.8, cardW = 16.4, cardH = 11.4;
+
+    for (const card of gridCards) {
+      const cx = gx0 + card.col * (cardW + 1.6), cy = gy0 + card.row * (cardH + 1.2);
+      const px = cx + 0.7, py = cy + 0.65, pw = cardW - 1.4, ph = 7.2;
+      drawBox(c, cx, cy, cardW, cardH, '#cfc5ae');
+      drawBox(c, px, py, pw, ph * 0.52, card.sky);
+      drawBox(c, px, py + ph * 0.52, pw, ph * 0.48, card.ground);
+
+      if (card.kind === 'fox83') {
+        drawBox(c, px + 2.0, py + 3.2, pw - 3.6, 2.3, linGrad(c, px + 2, py, px + pw - 2, py, [[0, '#965d38'], [0.5, '#c89a5c'], [1, '#c8cac8']]));
+        c.fillRect(px + 3.4, py + 2.0, pw - 8.2, 1.5);
+        drawBox(c, px + 4.0, py + 2.2, 4.2, 1.0, '#202426');
+        drawCircle(c, px + 4.0, py + 5.5, 0.9, '#202426');
+        drawCircle(c, px + pw - 5.2, py + 5.5, 1.0, '#202426');
+      } else if (card.kind === 'tbird65') {
+        drawBox(c, px + 1.4, py + 3.3, pw - 2.6, 2.1, '#dedad0');
+        c.fillRect(px + 5.6, py + 2.0, 5.4, 1.5);
+        drawBox(c, px + 6.1, py + 2.2, 4.3, 1.0, '#2a2f32');
+        drawCircle(c, px + 5.2, py + 5.4, 1.0, '#181a1c');
+        drawCircle(c, px + pw - 3.4, py + 5.3, 0.85, '#181a1c');
+      } else if (card.kind === 'boss70') {
+        drawBox(c, px + 1.8, py + 3.1, pw - 3.6, 2.4, '#1c8c8e');
+        c.fillRect(px + 3.5, py + 1.9, 6.2, 1.5);
+        drawBox(c, px + 7.2, py + 3.1, 4.8, 0.7, '#181c1e');
+        c.fillRect(px + 4.0, py + 2.1, 4.8, 1.0);
+        drawCircle(c, px + 3.6, py + 5.5, 0.9, '#181c1e');
+        drawCircle(c, px + 8.6, py + 5.6, 1.05, '#181c1e');
+      } else {
+        c.fillStyle = '#b93028';
+        c.beginPath();
+        c.ellipse(px + pw * 0.52, py + 4.2, 5.4, 2.0, -0.05, 0, TAU);
+        c.fill();
+        drawBox(c, px + 6.0, py + 1.8, 4.6, 1.4, '#222629');
+        c.strokeStyle = '#e0dcd2';
+        c.lineWidth = 0.75;
+        c.beginPath();
+        c.moveTo(px + 5.4, py + 2.7); c.lineTo(px + 3.8, py + 5.2);
+        c.moveTo(px + 6.7, py + 2.7); c.lineTo(px + 5.2, py + 5.3);
+        c.stroke();
+        c.fillStyle = '#181a1b';
+        c.beginPath();
+        c.ellipse(px + 9.2, py + 5.4, 1.15, 1.25, 0, 0, TAU);
+        c.fill();
+      }
+
+      c.fillStyle = 'rgba(34, 32, 26, 0.58)';
+      c.fillRect(px, py + ph + 0.7, pw * 0.95, 0.55);
+      c.fillRect(px, py + ph + 1.6, pw * 0.88, 0.55);
+      c.fillRect(px, py + ph + 2.5, pw * 0.62, 0.55);
+    }
+
+    // Bottom strip: UPC barcode, ad lines, 1-800 starburst & tagline
+    const by0 = -hh + 42.6;
+    drawBox(c, -hw + 1.8, by0, 9.4, 4.4, '#d2cab6');
+    c.fillStyle = '#181816';
+    for (let bx = -hw + 2.4, i = 0; bx < -hw + 10.6; bx += 0.75, i++) {
+      c.fillRect(bx, by0 + 0.4, i % 3 === 0 ? 0.48 : 0.25, 3.2);
+    }
+
+    c.fillStyle = '#d6bf70';
+    for (const [x0, dy, rw, rh] of [[-5.8, 0.5, 6.2, 0.65], [-6.2, 1.6, 7.0, 0.65], [-5.6, 2.7, 5.8, 0.65], [-4.8, 3.7, 4.2, 0.45]]) {
+      c.fillRect(x0, by0 + dy, rw, rh);
+    }
+
+    drawStarburst(c, 9.4, by0 + 2.2, 8.2, 2.7, 16, '#d8be52', '#1a2822');
+    drawBox(c, 3.9, by0 + 1.75, 11.0, 1.15, '#b42e24');
+    drawBox(c, -hw + 2.2, hh - 1.7, mw - 4.4, 0.85, '#d6bf70');
+
+    drawBox(c, -hw, -hh, mw, mh, linGrad(c, -hw, -hh, hw, hh, [
+      [0, 'rgba(255, 250, 236, 0.08)'], [0.5, 'rgba(255, 250, 236, 0)'], [1, 'rgba(0, 0, 0, 0.14)']
+    ]));
+    c.restore();
+    c.restore();
+  }
+
+  // =========================================================================
+  // 5. STATIC ROOM ARCHITECTURE & FURNITURE (CACHED ON RESIZE)
+  // =========================================================================
+
   function drawWallsAndFloor(c, su) {
     const rng = makeRng(1986);
 
-    // Subtle faded exterior stoop outside the left door (receding into the black abyss)
-    const stoopGrad = c.createLinearGradient(190, 270, 216, 270);
-    stoopGrad.addColorStop(0, 'rgba(20, 20, 22, 0)');
-    stoopGrad.addColorStop(1, 'rgba(34, 34, 36, 0.55)');
-    c.fillStyle = stoopGrad;
-    c.fillRect(190, 230, 26, 80);
-    c.strokeStyle = 'rgba(72, 70, 68, 0.25)';
-    c.lineWidth = 0.9 * su;
-    c.strokeRect(190, 230, 26, 80);
+    // Exterior stoop & outer cut-wall shell
+    drawBox(c, 190, 230, 26, 80, linGrad(c, 190, 270, 216, 270, [
+      [0, 'rgba(20, 20, 22, 0)'], [1, 'rgba(34, 34, 36, 0.55)']
+    ]), 'rgba(72, 70, 68, 0.25)', 0.9 * su);
 
-    // Outer cut-wall shell (very dark, fading into black outside so we feel like we're peering in from above)
+    tracePoly(c, OUTER_WALLS);
     c.fillStyle = PALETTE.wallCut;
-    traceOuterWalls(c);
     c.fill();
-
-    // Faint outer wall top bevel fading softly to black
     c.strokeStyle = 'rgba(76, 68, 60, 0.26)';
     c.lineWidth = 1.4 * su;
-    traceOuterWalls(c);
     c.stroke();
 
-    // ---- Interior Dark Neutral-Gray Worn Floor ----
+    // Worn neutral-gray basement floor clipped to interior walls
     c.save();
-    traceInnerRoom(c);
+    tracePoly(c, INNER_WALLS);
     c.clip();
 
-    // Base dark matte neutral-gray concrete/vinyl basement floor with soft central overhead pool
-    const floorGrad = c.createRadialGradient(575, 365, 60, 580, 380, 440);
-    floorGrad.addColorStop(0, '#323235');
-    floorGrad.addColorStop(0.55, PALETTE.floorBase);
-    floorGrad.addColorStop(1, PALETTE.floorDeep);
-    c.fillStyle = floorGrad;
-    c.fillRect(225, 150, 750, 420);
+    drawBox(c, 225, 150, 750, 420, radGrad(c, 575, 365, 60, 580, 380, 440, [
+      [0, '#323235'], [0.55, PALETTE.floorBase], [1, PALETTE.floorDeep]
+    ]));
 
-    // Very subtle worn basement floor tile seam grid (barely visible, heavily muted)
     c.strokeStyle = 'rgba(14, 14, 16, 0.26)';
     c.lineWidth = 0.8 * su;
     c.beginPath();
-    for (let gx = 248; gx < 970; gx += 46) {
-      c.moveTo(gx, 156); c.lineTo(gx, 560);
-    }
-    for (let gy = 176; gy < 560; gy += 46) {
-      c.moveTo(230, gy); c.lineTo(970, gy);
-    }
+    for (let gx = 248; gx < 970; gx += 46) { c.moveTo(gx, 156); c.lineTo(gx, 560); }
+    for (let gy = 176; gy < 560; gy += 46) { c.moveTo(230, gy); c.lineTo(970, gy); }
     c.stroke();
 
-    // Organic worn foot-traffic scuff patches (doorway -> coffee table -> bar -> arcade corner)
     const wornPatches = [
       [414, 215, 58, 36, 0.3, 66, 66, 69, 0.22],
       [545, 275, 110, 42, -0.08, 68, 68, 72, 0.20],
@@ -335,53 +898,36 @@
       [640, 415, 70, 38, 0.15, 22, 22, 24, 0.26],
       [295, 530, 75, 35, 0.05, 16, 16, 18, 0.30]
     ];
-    for (const [x, y, rx, ry, rot, r, g, b, a] of wornPatches) {
-      drawSoftBlotch(c, x, y, rx, ry, rot, r, g, b, a);
-    }
+    for (const p of wornPatches) drawSoftBlotch(c, ...p);
 
-    // Subtle speckled floor grit & wear streaks
     for (let i = 0; i < 140; i++) {
-      const sx = 236 + rng() * 728;
-      const sy = 162 + rng() * 392;
-      const bright = rng() > 0.48;
-      c.fillStyle = bright
+      const sx = 236 + rng() * 728, sy = 162 + rng() * 392;
+      c.fillStyle = rng() > 0.48
         ? `rgba(118, 118, 122, ${(0.04 + rng() * 0.06).toFixed(3)})`
         : `rgba(10, 10, 12, ${(0.08 + rng() * 0.10).toFixed(3)})`;
       c.fillRect(sx, sy, 1.2 + rng() * 3.8, 1 + rng() * 2.2);
     }
 
-    // Deep ambient occlusion shadow hugging the interior basement walls (creates looking-down depth!)
-    c.strokeStyle = 'rgba(5, 4, 4, 0.62)';
-    c.lineWidth = 18;
-    traceInnerRoom(c);
-    c.stroke();
-    c.strokeStyle = 'rgba(5, 4, 4, 0.35)';
-    c.lineWidth = 34;
-    traceInnerRoom(c);
-    c.stroke();
-
-    // Soft neutral cool-water spill from the aquarium across the floor & bar edge
+    // Interior wall ambient occlusion & soft ambient light spills
+    for (const [alpha, lw] of [[0.62, 18], [0.35, 34]]) {
+      c.strokeStyle = `rgba(5, 4, 4, ${alpha})`;
+      c.lineWidth = lw;
+      tracePoly(c, INNER_WALLS);
+      c.stroke();
+    }
     drawSoftBlotch(c, 310, 368, 80, 68, 0, 130, 142, 145, 0.12);
-    // Soft warm dim ambient glow from the Asteroids glass top onto nearby floor
     drawSoftBlotch(c, 905, 290, 84, 62, 0, 92, 156, 178, 0.12);
-    // Subtle warm dim ambient glow from the corner end-table lamp behind the recliner
-    drawSoftBlotch(c, 780, 527, 110, 90, -0.15, 212, 164, 100, 0.09);
-
+    drawSoftBlotch(c, LAYOUT.sideTable.lampX, LAYOUT.sideTable.lampY, 110, 90, -0.15, 212, 164, 100, 0.09);
     c.restore();
 
-    // Crisp inner wood-paneled wall edge rim (matching Cable TV / Feed the Fish dark brown paneling!)
+    // Inner wood-paneled wall edge rim
     c.strokeStyle = PALETTE.wallWoodRim;
     c.lineWidth = 2.0 * su;
-    traceInnerRoom(c);
+    tracePoly(c, INNER_WALLS);
     c.stroke();
 
-    // ---- Door 1: Open top set-back hallway (widened 30px on the left, fading into outer dark) ----
-    const openDoorGrad = c.createLinearGradient(0, 138, 0, 162);
-    openDoorGrad.addColorStop(0, '#000000');
-    openDoorGrad.addColorStop(0.55, '#121214');
-    openDoorGrad.addColorStop(1, '#222224');
-    c.fillStyle = openDoorGrad;
-    c.fillRect(328, 138, 98, 22);
+    // Door 1: Open top hallway fading into outer dark
+    drawBox(c, 328, 138, 98, 22, linGrad(c, 0, 138, 0, 162, [[0, '#000'], [0.55, '#121214'], [1, '#222224']]));
     c.strokeStyle = '#5c4635';
     c.lineWidth = 1.4 * su;
     c.beginPath();
@@ -389,9 +935,8 @@
     c.moveTo(426, 142); c.lineTo(426, 156);
     c.stroke();
 
-    // ---- Door 2: Closed exterior door on the left wall (single door slab line, no swing) ----
-    c.fillStyle = '#0c0b0b';
-    c.fillRect(214, 236, 18, 68);
+    // Door 2: Closed left exterior door (single slab line)
+    drawBox(c, 214, 236, 18, 68, '#0c0b0b');
     c.strokeStyle = '#5c4635';
     c.lineWidth = 1.4 * su;
     c.beginPath();
@@ -405,353 +950,93 @@
     c.stroke();
   }
 
-  // 2. Top-Down Built-In TV Nook (Centered at x=614 to align with coffee-table coasters)
-  function drawTvNookStatic(c, su) {
-    // Built-in dark brown wooden shelf inside the recess
-    const shelfGrad = c.createLinearGradient(0, 160, 0, 218);
-    shelfGrad.addColorStop(0, PALETTE.woodDark);
-    shelfGrad.addColorStop(1, PALETTE.woodMid);
-    c.fillStyle = shelfGrad;
-    c.strokeStyle = '#4e3929';
-    c.lineWidth = 1.1 * su;
-    c.fillRect(512, 160, 204, 58);
-    c.strokeRect(512, 160, 204, 58);
+  function drawTvNook(c, su) {
+    drawBox(c, 512, 160, 204, 58, linGrad(c, 0, 160, 0, 218, [[0, PALETTE.woodDark], [1, PALETTE.woodMid]]), '#4e3929', 1.1 * su);
+    drawBox(c, 536, 166, 158, 50, 'rgba(4, 3, 2, 0.52)');
 
-    // Subtle shadow cast by CRT onto the shelf
-    c.fillStyle = 'rgba(4, 3, 2, 0.52)';
-    c.fillRect(536, 166, 158, 50);
-
-    // Top-down bulky CRT television cabinet
-    const tvGrad = c.createLinearGradient(0, 166, 0, 214);
-    tvGrad.addColorStop(0, '#1f1916');
-    tvGrad.addColorStop(0.6, '#2d231d');
-    tvGrad.addColorStop(1, '#211b18');
-    c.fillStyle = tvGrad;
+    // Tapered CRT cabinet & curved front glass rim
+    tracePoly(c, [[558, 166], [670, 166], [690, 192], [690, 214], [538, 214], [538, 192]]);
+    c.fillStyle = linGrad(c, 0, 166, 0, 214, [[0, '#1f1916'], [0.6, '#2d231d'], [1, '#211b18']]);
     c.strokeStyle = '#5c4b3f';
     c.lineWidth = 1.4 * su;
-    c.beginPath();
-    c.moveTo(558, 166);
-    c.lineTo(670, 166);
-    c.lineTo(690, 192);
-    c.lineTo(690, 214);
-    c.lineTo(538, 214);
-    c.lineTo(538, 192);
-    c.closePath();
     c.fill();
     c.stroke();
 
-    // Subtle curved CRT glass front rim facing down toward the couch & coasters
     c.fillStyle = '#1b2226';
     c.strokeStyle = 'rgba(182, 204, 214, 0.45)';
     c.lineWidth = 1.3 * su;
     c.beginPath();
     c.moveTo(548, 214);
-    c.quadraticCurveTo(614, 223, 680, 214);
+    c.quadraticCurveTo(LAYOUT.tvCenterX, 223, 680, 214);
     c.closePath();
     c.fill();
     c.stroke();
 
-    // Top-shelf dark-gray VCR (with chrome glint) & creamy-white cable selector box
-    c.fillStyle = '#2d2f33';
-    c.strokeStyle = '#55585e';
-    c.lineWidth = 0.9 * su;
-    c.fillRect(560, 174, 58, 22);
-    c.strokeRect(560, 174, 58, 22);
-    c.fillStyle = 'rgba(190, 198, 205, 0.35)';
-    c.fillRect(562, 193, 54, 1.5);
-
-    c.fillStyle = PALETTE.cableCream;
-    c.strokeStyle = '#3b3831';
-    c.fillRect(632, 176, 34, 20);
-    c.strokeRect(632, 176, 34, 20);
-    // Tiny dark rotary knob on top-down cable box
-    c.fillStyle = '#1e1c19';
-    c.beginPath();
-    c.arc(657, 186, 3.8, 0, TAU);
-    c.fill();
+    // Top-shelf VCR & dimmed creamy-white cable selector box
+    drawBox(c, 560, 174, 58, 22, '#2d2f33', '#55585e', 0.9 * su);
+    drawBox(c, 562, 193, 54, 1.5, 'rgba(190, 198, 205, 0.35)');
+    drawBox(c, 632, 176, 34, 20, PALETTE.cableCream, '#3b3831', 0.9 * su);
+    drawCircle(c, 657, 186, 3.8, '#1e1c19');
   }
 
-  // Minimal top-down magazine helper (muted cover with subtle masthead bar & photo block)
-  function drawMagazine(c, x, y, w, h, rot, coverColor, accentColor, su) {
-    c.save();
-    c.translate(x, y);
-    c.rotate(rot);
+  function drawBar(c, su) {
+    const { x: bx, y: by, w: bw, h: bh } = LAYOUT.bar;
+    const { x: tx, y: ty, w: tw, h: th } = LAYOUT.tank;
 
-    c.fillStyle = 'rgba(6, 4, 3, 0.42)';
-    c.fillRect(-w / 2 + 1.5, -h / 2 + 2, w, h);
+    drawBox(c, bx - 4, by + 5, bw + 10, bh + 5, 'rgba(4, 4, 5, 0.56)');
+    drawBox(c, bx, by, bw, bh, linGrad(c, bx, 0, bx + bw, 0, [
+      [0, PALETTE.woodLight], [0.22, PALETTE.woodMid], [0.85, PALETTE.woodDark], [1, '#1a110b']
+    ]), '#5c4230', 1.4 * su);
 
-    c.fillStyle = coverColor;
-    c.strokeStyle = 'rgba(28, 24, 20, 0.72)';
-    c.lineWidth = 0.85 * su;
-    c.fillRect(-w / 2, -h / 2, w, h);
-    c.strokeRect(-w / 2, -h / 2, w, h);
-
-    // Subtle spine crease & minimal masthead + cover image block (scales with magazine size)
-    const pad = Math.max(2.5, Math.min(w, h) * 0.11);
-    const mastH = Math.max(3.2, h * 0.13);
-    c.fillStyle = accentColor;
-    c.fillRect(-w / 2 + pad, -h / 2 + pad, w - pad * 2, mastH);
-    c.fillStyle = 'rgba(22, 20, 18, 0.28)';
-    c.fillRect(-w / 2 + pad, -h / 2 + pad + mastH + 2, w - pad * 2, Math.max(4, h - pad * 2 - mastH - 3));
-    c.restore();
-  }
-
-  // Top-down NAPA Auto Parts cardboard box with classic blue/yellow hexagonal logo & greasy mechanic fingerprints
-  function drawNapaBox(c, x, y, w, h, rot, su) {
-    c.save();
-    c.translate(x, y);
-    c.rotate(rot);
-
-    // Deeper cast shadow than a flat magazine to give cardboard box height
-    c.fillStyle = 'rgba(5, 3, 2, 0.56)';
-    c.fillRect(-w / 2 + 2.8, -h / 2 + 3.4, w, h);
-
-    // Subtle dark cardboard side thickness rim on right & bottom edges
-    c.fillStyle = '#4f483b';
-    c.fillRect(-w / 2 + 1.2, -h / 2 + 1.4, w, h);
-
-    // Aged matte off-white/cream cardboard box lid (muted to match basement wash)
-    const boxGrad = c.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
-    boxGrad.addColorStop(0, '#beb7a4');
-    boxGrad.addColorStop(0.55, '#ada591');
-    boxGrad.addColorStop(1, '#968e7b');
-    c.fillStyle = boxGrad;
-    c.strokeStyle = '#3c362c';
-    c.lineWidth = 0.95 * su;
-    c.fillRect(-w / 2, -h / 2, w, h);
-    c.strokeRect(-w / 2, -h / 2, w, h);
-
-    // Clip graphics & greasy fingerprints cleanly to the box lid
-    c.save();
-    c.beginPath();
-    c.rect(-w / 2, -h / 2, w, h);
-    c.clip();
-
-    // Subtle cardboard tuck-flap creases & top thumb-notch
-    c.strokeStyle = 'rgba(52, 44, 34, 0.34)';
-    c.lineWidth = 0.65 * su;
-    c.beginPath();
-    c.moveTo(-w / 2 + 1, -h / 2 + 4.2); c.lineTo(w / 2 - 1, -h / 2 + 4.2);
-    c.moveTo(-w / 2 + 1, h / 2 - 4.2); c.lineTo(w / 2 - 1, h / 2 - 4.2);
-    c.stroke();
-    c.fillStyle = 'rgba(42, 36, 28, 0.42)';
-    c.beginPath();
-    c.arc(0, -h / 2 + 4.2, 2.4, 0, Math.PI);
-    c.fill();
-
-    // Classic NAPA deep-blue top & bottom bands with thin warm-yellow pinstripes
-    c.fillStyle = '#1e3a6e';
-    c.fillRect(-w / 2, -h / 2 + 4.5, w, 5.2);
-    c.fillRect(-w / 2, h / 2 - 9.2, w, 5.0);
-    c.fillStyle = '#c5a43a';
-    c.fillRect(-w / 2, -h / 2 + 9.7, w, 1.3);
-    c.fillRect(-w / 2, h / 2 - 10.5, w, 1.3);
-
-    // Iconic NAPA wide horizontal yellow hexagon with NAPA blue border & bold block "NAPA"
-    const hy = -4.2, hrx = 16.4, hry = 8.4;
-    const traceHex = (rx, ry) => {
-      c.beginPath();
-      c.moveTo(-rx, hy);
-      c.lineTo(-rx * 0.56, hy - ry);
-      c.lineTo(rx * 0.56, hy - ry);
-      c.lineTo(rx, hy);
-      c.lineTo(rx * 0.56, hy + ry);
-      c.lineTo(-rx * 0.56, hy + ry);
-      c.closePath();
-    };
-    traceHex(hrx, hry);
-    c.fillStyle = '#cca93b';
-    c.fill();
-    c.strokeStyle = '#183261';
-    c.lineWidth = 1.65 * su;
-    c.stroke();
-
-    // Crisp inner hairline inside the hexagonal emblem
-    traceHex(hrx - 1.9, hry - 1.4);
-    c.strokeStyle = 'rgba(24, 50, 97, 0.55)';
-    c.lineWidth = 0.5 * su;
-    c.stroke();
-
-    // Bold block-lettered "NAPA" centered inside the yellow hexagon
-    c.fillStyle = '#152c57';
-    c.font = '900 8.2px "Arial Black", "Helvetica Neue", Arial, sans-serif';
-    c.textAlign = 'center';
-    c.textBaseline = 'middle';
-    c.fillText('NAPA', 0, hy + 0.5);
-
-    // "AUTO PARTS" sub-label directly below the hexagon
-    c.fillStyle = '#193363';
-    c.font = 'bold 4.8px "Helvetica Neue", Arial, sans-serif';
-    c.fillText('AUTO PARTS', 0, 8.6);
-
-    // Tiny faded part-number stencil bars above the bottom band
-    c.fillStyle = 'rgba(42, 38, 32, 0.45)';
-    c.fillRect(-13.5, 13.0, 11.5, 1.4);
-    c.fillRect(0.5, 13.0, 13.0, 1.4);
-
-    // Smudged greasy motor-oil fingerprints (soft oil halo + smear drag + dark fingerpad + ridge arcs)
-    const drawGreasyPrint = (px, py, rx, ry, ang, strength, dragX, dragY) => {
-      // Translucent warm motor-oil halo soaked into the cardboard
-      drawSoftBlotch(c, px + dragX * 0.35, py + dragY * 0.35, rx * 1.55, ry * 1.5, ang, 54, 42, 24, 0.28 * strength);
-      // Directional smeared grease drag
-      drawSoftBlotch(c, px + dragX, py + dragY, rx * 1.05, ry * 0.85, ang, 24, 20, 16, 0.32 * strength);
-      // Darker greasy fingerpad core
-      drawSoftBlotch(c, px, py, rx, ry, ang, 18, 15, 12, 0.52 * strength);
-
-      // Subtle concentric curved fingerprint ridge lines
-      c.save();
-      c.translate(px, py);
-      c.rotate(ang);
-      c.strokeStyle = `rgba(12, 10, 8, ${(0.44 * strength).toFixed(2)})`;
-      c.lineWidth = 0.45 * su;
-      for (let i = 0; i < 4; i++) {
-        const s = 0.34 + i * 0.21;
-        c.beginPath();
-        c.ellipse(0, 0, rx * s, ry * s, 0, -2.35, 1.45);
-        c.stroke();
-      }
-      c.restore();
-    };
-
-    // Mechanic's greasy thumb & finger grip marks around the edges and overlapping the label
-    drawGreasyPrint(14.5, -1.2, 5.2, 6.8, -0.35, 1.00, -3.4, 2.0);
-    drawGreasyPrint(-15.8, -9.2, 4.4, 5.4, 0.28, 0.90, 2.8, 1.2);
-    drawGreasyPrint(-15.2, 5.0, 4.2, 5.2, 0.20, 0.84, 2.2, 1.8);
-    drawGreasyPrint(10.2, -21.2, 4.6, 5.5, -0.48, 0.92, -2.4, 3.0);
-    drawGreasyPrint(-8.2, 16.5, 5.0, 5.8, 0.42, 0.86, 3.0, -1.4);
-    drawGreasyPrint(12.2, 19.8, 4.0, 4.8, -0.24, 0.74, -1.8, -1.4);
-
-    // Subtle overall garage-grime vignette on the handled corners
-    drawSoftBlotch(c, w / 2 - 4, -h / 2 + 6, 12, 10, -0.3, 30, 24, 18, 0.20);
-    drawSoftBlotch(c, -w / 2 + 5, h / 2 - 6, 13, 10, 0.3, 30, 24, 18, 0.18);
-
-    c.restore();
-    c.restore();
-  }
-
-  // 3. Homemade Varnished Wood Bar, Square-Top Worn Leather Stools, Magazines & Neutral-Water Tank
-  function drawBarStatic(c, su) {
-    const bx = 276, by = 324, bw = 52, bh = 214;
-
-    // Grounded cast shadow beneath the homemade bar
-    c.fillStyle = 'rgba(4, 4, 5, 0.56)';
-    c.fillRect(bx - 4, by + 5, bw + 10, bh + 5);
-
-    // Homemade dark walnut bar countertop (matching Feed the Fish wood bar)
-    const barGrad = c.createLinearGradient(bx, 0, bx + bw, 0);
-    barGrad.addColorStop(0, PALETTE.woodLight);
-    barGrad.addColorStop(0.22, PALETTE.woodMid);
-    barGrad.addColorStop(0.85, PALETTE.woodDark);
-    barGrad.addColorStop(1, '#1a110b');
-    c.fillStyle = barGrad;
-    c.strokeStyle = '#5c4230';
-    c.lineWidth = 1.4 * su;
-    c.fillRect(bx, by, bw, bh);
-    c.strokeRect(bx, by, bw, bh);
-
-    // Counter overhang bevel seam along stool side
     c.strokeStyle = 'rgba(182, 144, 112, 0.22)';
     c.lineWidth = 0.9 * su;
     c.beginPath();
     c.moveTo(bx + 6, by + 1); c.lineTo(bx + 6, by + bh - 1);
     c.stroke();
 
-    // Two square-top worn burgundy-brown leather bar stools on the left side, casually askew
+    // Two askew square-top worn burgundy leather stools
     for (const [sx, sy, rot] of [[bx - 16, 376, 0.14], [bx - 24, 488, -0.18]]) {
-      const sw = 22, sh = 22;
       c.save();
       c.translate(sx, sy);
       c.rotate(rot);
-
       c.fillStyle = 'rgba(4, 3, 3, 0.56)';
-      roundedRectPath(c, -sw / 2 + 2, -sh / 2 + 3, sw, sh, 3.5);
+      roundedRectPath(c, -9, -8, 22, 22, 3.5);
       c.fill();
 
-      const stoolGrad = c.createLinearGradient(-sw / 2, -sh / 2, sw / 2, sh / 2);
-      stoolGrad.addColorStop(0, '#6a3e31');
-      stoolGrad.addColorStop(0.55, '#47241b');
-      stoolGrad.addColorStop(1, '#24100b');
-      c.fillStyle = stoolGrad;
+      c.fillStyle = linGrad(c, -11, -11, 11, 11, [[0, '#6a3e31'], [0.55, '#47241b'], [1, '#24100b']]);
       c.strokeStyle = '#180b08';
       c.lineWidth = 1.2 * su;
-      roundedRectPath(c, -sw / 2, -sh / 2, sw, sh, 3.5);
+      roundedRectPath(c, -11, -11, 22, 22, 3.5);
       c.fill();
       c.stroke();
 
-      // Subtle worn top sheen & stitched inner square piping
       drawSoftBlotch(c, -2, -2, 8, 7, 0.2, 148, 102, 84, 0.25);
       c.strokeStyle = 'rgba(148, 96, 80, 0.34)';
       c.lineWidth = 0.8 * su;
-      roundedRectPath(c, -sw / 2 + 3, -sh / 2 + 3, sw - 6, sh - 6, 2);
+      roundedRectPath(c, -8, -8, 16, 16, 2);
       c.stroke();
       c.restore();
     }
 
-    // Small aquarium with muted neutral slate-gray water (1/3 the length of the bar)
-    const tx = bx + 9, ty = by + 12, tw = 36, th = 66;
-    const tankGrad = c.createRadialGradient(tx + tw / 2, ty + th / 2, 4, tx + tw / 2, ty + th / 2, 40);
-    tankGrad.addColorStop(0, '#444d4f');
-    tankGrad.addColorStop(0.65, '#303739');
-    tankGrad.addColorStop(1, '#1e2325');
-    c.fillStyle = tankGrad;
-    c.strokeStyle = '#1d1917';
-    c.lineWidth = 2.0 * su;
-    c.fillRect(tx, ty, tw, th);
-    c.strokeRect(tx, ty, tw, th);
+    // Muted neutral-water aquarium
+    drawBox(c, tx, ty, tw, th, radGrad(c, tx + tw / 2, ty + th / 2, 4, tx + tw / 2, ty + th / 2, 40, [
+      [0, '#444d4f'], [0.65, '#303739'], [1, '#1e2325']
+    ]), '#1d1917', 2.0 * su);
+    drawBox(c, tx + 3.5, ty + 3.5, tw - 7, th - 7, null, 'rgba(202, 212, 214, 0.34)', 0.8 * su);
 
-    c.strokeStyle = 'rgba(202, 212, 214, 0.34)';
-    c.lineWidth = 0.8 * su;
-    c.strokeRect(tx + 3.5, ty + 3.5, tw - 7, th - 7);
-
-    // Greasy NAPA Auto Parts box resting on top of a casual stack of magazines below the tank
+    // Greasy NAPA box resting atop two fanned magazines
     drawMagazine(c, bx + 24, by + 116, 28, 36, 0.24, '#878b8e', '#a85a48', su);
     drawMagazine(c, bx + 27, by + 162, 27, 35, -0.26, '#b5a88d', '#495b69', su);
     drawNapaBox(c, bx + 26, by + 140, 41, 54, -0.07, su);
   }
 
-  // Helper for worn dark-leather padded cushion / armrest surfaces
-  function fillWornLeather(c, x, y, w, h, radius, su, wearCx, wearCy) {
-    const grad = c.createLinearGradient(x, y, x + w * 0.35, y + h);
-    grad.addColorStop(0, PALETTE.leatherMid);
-    grad.addColorStop(0.5, '#332017');
-    grad.addColorStop(1, PALETTE.leatherDark);
-    c.fillStyle = grad;
-    c.strokeStyle = '#170e0a';
-    c.lineWidth = 1.25 * su;
-    if (radius > 0) {
-      roundedRectPath(c, x, y, w, h, radius);
-      c.fill();
-      c.stroke();
-    } else {
-      c.fillRect(x, y, w, h);
-      c.strokeRect(x, y, w, h);
-    }
-
-    // Soft rubbed-leather sheen & worn patina where people sit/rest arms
-    c.save();
-    if (radius > 0) { roundedRectPath(c, x, y, w, h, radius); c.clip(); }
-    else { c.beginPath(); c.rect(x, y, w, h); c.clip(); }
-    drawSoftBlotch(c, wearCx, wearCy, Math.max(w, h) * 0.44, Math.min(w, h) * 0.42, -0.2, 128, 92, 70, 0.22);
-    // Faint lighter worn crease edge along the upper/front ridge
-    c.strokeStyle = 'rgba(142, 102, 78, 0.22)';
-    c.lineWidth = 1.0 * su;
-    c.beginPath();
-    c.moveTo(x + 4, y + 2); c.lineTo(x + w - 4, y + 2);
-    c.stroke();
-    c.restore();
-  }
-
-  // 4. Worn Leather Couch, Oversized Angled Leather Recliner & Coffee Table w/ Askew Barnaby's Pizza
-  function drawLeatherFurnitureAndTable(c, su) {
-    // ---- Longer, Deeper Worn Leather Couch ----
+  function drawSeating(c, su) {
+    // Deep 4-cushion worn leather couch
     const cx = 356, cy = 440, cw = 338, ch = 108;
-
-    // Grounded soft floor shadow under couch
     c.fillStyle = 'rgba(4, 3, 3, 0.58)';
     roundedRectPath(c, cx - 5, cy + 6, cw + 12, ch + 6, 10);
     c.fill();
 
-    // Base leather frame
     c.fillStyle = PALETTE.leatherDark;
     c.strokeStyle = '#140c09';
     c.lineWidth = 1.6 * su;
@@ -759,14 +1044,11 @@
     c.fill();
     c.stroke();
 
-    // Four plush worn leather seat cushions (slightly varied wear intensity)
     const seatW = (cw - 52) / 4;
     const seatOffsets = [[0.46, 0.48], [0.52, 0.44], [0.48, 0.52], [0.54, 0.46]];
     for (let i = 0; i < 4; i++) {
-      const sx = cx + 26 + i * seatW;
-      const [ox, oy] = seatOffsets[i];
+      const sx = cx + 26 + i * seatW, [ox, oy] = seatOffsets[i];
       fillWornLeather(c, sx + 0.5, cy + 1, seatW - 1, ch - 27, 4, su, sx + seatW * ox, cy + (ch - 26) * oy);
-      // Subtle leather sit-crease line
       c.strokeStyle = 'rgba(20, 12, 8, 0.38)';
       c.lineWidth = 0.8 * su;
       c.beginPath();
@@ -775,1027 +1057,178 @@
       c.stroke();
     }
 
-    // Thick worn leather armrests & plush backrest
     fillWornLeather(c, cx, cy + 4, 26, ch - 8, 5, su, cx + 13, cy + ch * 0.45);
     fillWornLeather(c, cx + cw - 26, cy + 4, 26, ch - 8, 5, su, cx + cw - 13, cy + ch * 0.45);
     fillWornLeather(c, cx + 26, cy + ch - 26, cw - 52, 26, 4, su, cx + cw * 0.5, cy + ch - 13);
 
-    // ---- Oversized Worn Leather Recliner (angled toward TV) ----
+    // Oversized worn leather recliner angled toward the TV
     c.save();
     c.translate(758, 426);
     c.rotate(-0.70);
-
-    // Floor shadow under recliner
     c.fillStyle = 'rgba(4, 3, 3, 0.58)';
     roundedRectPath(c, -56, -42, 114, 98, 13);
     c.fill();
 
-    // Recliner base & deep center seat cushion
     fillWornLeather(c, -53, -47, 106, 94, 11, su, -2, -8);
-    // Subtle worn footrest crease across front
     c.strokeStyle = 'rgba(20, 12, 8, 0.45)';
     c.lineWidth = 1.0 * su;
     c.beginPath();
     c.moveTo(-29, -35); c.lineTo(29, -35);
     c.stroke();
 
-    // Plush worn leather armrests & wide headrest/backrest
     fillWornLeather(c, -53, -37, 24, 74, 7, su, -41, -4);
     fillWornLeather(c, 29, -37, 24, 74, 7, su, 41, -4);
     fillWornLeather(c, -31, 19, 62, 28, 7, su, 0, 32);
     c.restore();
+  }
 
-    // ---- Dark Neutral-Gray Side Table (matching furniture tonal value) with Vertical-Cylinder Drum Lamp ----
-    const stx = 735, sty = 502, stw = 70, sth = 50;
+  function drawSideTableAndLamp(c, su) {
+    const { x: stx, y: sty, w: stw, h: sth, lampX, lampY } = LAYOUT.sideTable;
+
     c.fillStyle = 'rgba(4, 3, 3, 0.56)';
     roundedRectPath(c, stx - 2, sty + 4, stw + 6, sth + 4, 5);
     c.fill();
 
-    const sideGrad = c.createLinearGradient(stx, sty, stx + stw, sty + sth);
-    sideGrad.addColorStop(0, '#343538');
-    sideGrad.addColorStop(0.55, '#27282b');
-    sideGrad.addColorStop(1, '#1a1b1d');
-    c.fillStyle = sideGrad;
+    c.fillStyle = linGrad(c, stx, sty, stx + stw, sty + sth, [[0, '#343538'], [0.55, '#27282b'], [1, '#1a1b1d']]);
     c.strokeStyle = '#44464a';
     c.lineWidth = 1.3 * su;
     roundedRectPath(c, stx, sty, stw, sth, 4);
     c.fill();
     c.stroke();
-
-    // Subtle matte worn surface scuff across the dark gray side table
     drawSoftBlotch(c, stx + stw * 0.35, sty + sth * 0.45, 22, 14, -0.2, 74, 76, 80, 0.12);
 
-    // Top-down vertical cylindrical drum lamp (open top looking down inside at the wire harp & frosted bulb)
-    const lampX = 780, lampY = 527;
-    const lampOuterR = 21.7;
-    const lampInnerR = 19.2;
-
-    // Soft dimmed warm light spill onto the gray tabletop around the drum shade
+    // Open-top vertical cylindrical drum lamp showing wire harp & frosted bulb
+    const outerR = 21.7, innerR = 19.2;
     drawSoftBlotch(c, lampX, lampY, 38, 38, 0, 214, 168, 104, 0.10);
+    drawCircle(c, lampX + 2.5, lampY + 3, outerR + 0.8, 'rgba(8, 6, 4, 0.52)');
+    drawCircle(c, lampX, lampY, innerR, '#2a2826');
+    drawCircle(c, lampX, lampY, innerR, radGrad(c, lampX, lampY, 2.5, lampX, lampY, innerR, [
+      [0, 'rgba(218, 186, 126, 0.62)'], [0.45, 'rgba(138, 108, 64, 0.48)'],
+      [0.82, 'rgba(72, 56, 36, 0.72)'], [1, 'rgba(44, 34, 22, 0.90)']
+    ]));
 
-    // Grounded cast shadow beneath the vertical drum cylinder
-    c.fillStyle = 'rgba(8, 6, 4, 0.52)';
-    c.beginPath();
-    c.arc(lampX + 2.5, lampY + 3, lampOuterR + 0.8, 0, TAU);
-    c.fill();
+    drawCircle(c, lampX, lampY, 10.5, '#3c3428', '#6c5a3e', 0.9 * su);
 
-    // Open interior of the vertical drum shade (dark recessed inside illuminated warmly by the bulb)
-    const wellGrad = c.createRadialGradient(lampX, lampY, 2.5, lampX, lampY, lampInnerR);
-    wellGrad.addColorStop(0, 'rgba(218, 186, 126, 0.62)');
-    wellGrad.addColorStop(0.45, 'rgba(138, 108, 64, 0.48)');
-    wellGrad.addColorStop(0.82, 'rgba(72, 56, 36, 0.72)');
-    wellGrad.addColorStop(1, 'rgba(44, 34, 22, 0.90)');
-    c.fillStyle = '#2a2826';
-    c.beginPath();
-    c.arc(lampX, lampY, lampInnerR, 0, TAU);
-    c.fill();
-    c.fillStyle = wellGrad;
-    c.beginPath();
-    c.arc(lampX, lampY, lampInnerR, 0, TAU);
-    c.fill();
-
-    // Lamp base column & brass socket visible down inside the open cylinder
-    c.fillStyle = '#3c3428';
-    c.strokeStyle = '#6c5a3e';
-    c.lineWidth = 0.9 * su;
-    c.beginPath();
-    c.arc(lampX, lampY, 10.5, 0, TAU);
-    c.fill();
-    c.stroke();
-
-    // Three slender metal spider-fitter wire spokes connecting the center harp to the drum rim
     c.strokeStyle = 'rgba(134, 118, 86, 0.72)';
     c.lineWidth = 0.95 * su;
     c.beginPath();
     for (let i = 0; i < 3; i++) {
       const a = -Math.PI / 2 + (i * TAU) / 3 + 0.25;
       c.moveTo(lampX + Math.cos(a) * 5.2, lampY + Math.sin(a) * 5.2);
-      c.lineTo(lampX + Math.cos(a) * lampInnerR, lampY + Math.sin(a) * lampInnerR);
+      c.lineTo(lampX + Math.cos(a) * innerR, lampY + Math.sin(a) * innerR);
     }
     c.stroke();
 
-    // Visible frosted incandescent light bulb viewed straight from above (warm, gently dimmed)
-    const bulbR = 7.2;
-    const bulbGrad = c.createRadialGradient(lampX - 1.2, lampY - 1.2, 0.8, lampX, lampY, bulbR);
-    bulbGrad.addColorStop(0, '#f5e8c6');
-    bulbGrad.addColorStop(0.5, '#d6ba84');
-    bulbGrad.addColorStop(0.85, '#9d8252');
-    bulbGrad.addColorStop(1, '#685432');
-    c.fillStyle = bulbGrad;
-    c.strokeStyle = 'rgba(92, 74, 46, 0.55)';
-    c.lineWidth = 0.8 * su;
-    c.beginPath();
-    c.arc(lampX, lampY, bulbR, 0, TAU);
-    c.fill();
-    c.stroke();
+    drawCircle(c, lampX, lampY, 7.2, radGrad(c, lampX - 1.2, lampY - 1.2, 0.8, lampX, lampY, 7.2, [
+      [0, '#f5e8c6'], [0.5, '#d6ba84'], [0.85, '#9d8252'], [1, '#685432']
+    ]), 'rgba(92, 74, 46, 0.55)', 0.8 * su);
+    drawCircle(c, lampX - 1.4, lampY - 1.4, 2.2, 'rgba(255, 248, 224, 0.45)');
 
-    // Soft diffused glass dome highlight on top of the frosted bulb
-    c.fillStyle = 'rgba(255, 248, 224, 0.45)';
-    c.beginPath();
-    c.arc(lampX - 1.4, lampY - 1.4, 2.2, 0, TAU);
-    c.fill();
+    drawCircle(c, lampX, lampY, (outerR + innerR) / 2, null, '#9c8a6b', 2.6 * su);
+    drawCircle(c, lampX, lampY, outerR, null, '#4c3f2b', 1.0 * su);
+    drawCircle(c, lampX, lampY, innerR, null, 'rgba(218, 196, 152, 0.52)', 0.85 * su);
+  }
 
-    // Thin vertical cylindrical drum lampshade wall edge (2.5px fabric rim seen from directly above)
-    c.strokeStyle = '#9c8a6b';
-    c.lineWidth = 2.6 * su;
-    c.beginPath();
-    c.arc(lampX, lampY, (lampOuterR + lampInnerR) / 2, 0, TAU);
-    c.stroke();
+  function drawCoffeeTable(c, su) {
+    const { x: tx, y: ty, w: tw, h: th } = LAYOUT.table;
 
-    // Crisp outer shaded drum edge & inner warm-lit fabric rim
-    c.strokeStyle = '#4c3f2b';
-    c.lineWidth = 1.0 * su;
-    c.beginPath();
-    c.arc(lampX, lampY, lampOuterR, 0, TAU);
-    c.stroke();
-    c.strokeStyle = 'rgba(218, 196, 152, 0.52)';
-    c.lineWidth = 0.85 * su;
-    c.beginPath();
-    c.arc(lampX, lampY, lampInnerR, 0, TAU);
-    c.stroke();
-
-    // ---- Worn Wood Coffee Table ----
-    const tx = 446, ty = 310, tw = 204, th = 84;
     c.fillStyle = 'rgba(4, 3, 3, 0.52)';
     roundedRectPath(c, tx - 3, ty + 5, tw + 8, th + 5, 6);
     c.fill();
 
-    const tblGrad = c.createLinearGradient(tx, ty, tx + tw, ty + th);
-    tblGrad.addColorStop(0, PALETTE.woodLight);
-    tblGrad.addColorStop(0.5, PALETTE.woodMid);
-    tblGrad.addColorStop(1, PALETTE.woodDark);
-    c.fillStyle = tblGrad;
+    c.fillStyle = linGrad(c, tx, ty, tx + tw, ty + th, [
+      [0, PALETTE.woodLight], [0.5, PALETTE.woodMid], [1, PALETTE.woodDark]
+    ]);
     c.strokeStyle = '#5c4230';
     c.lineWidth = 1.4 * su;
     roundedRectPath(c, tx, ty, tw, th, 5);
     c.fill();
     c.stroke();
 
-    // Faint wood grain & tabletop wear
     c.strokeStyle = 'rgba(22, 13, 8, 0.28)';
     c.lineWidth = 0.8 * su;
     c.beginPath();
-    for (let gy = ty + 14; gy < ty + th - 8; gy += 14) {
-      c.moveTo(tx + 6, gy); c.lineTo(tx + tw - 6, gy);
-    }
+    for (let gy = ty + 14; gy < ty + th - 8; gy += 14) { c.moveTo(tx + 6, gy); c.lineTo(tx + tw - 6, gy); }
     c.stroke();
 
-    // ---- Askew Barnaby's Pizza Box (Lid Opening Upward) + Realistic Tavern-Cut Pizza ----
-    const ps = 66;
-    const halfPs = ps / 2;
-    const pcx = 524, pcy = 352;
-    const pizzaRng = makeRng(4412);
-    c.save();
-    c.translate(pcx, pcy);
-    c.rotate(0.21);
-
-    // Pizza box base cast shadow on coffee table
-    c.fillStyle = 'rgba(6, 4, 2, 0.50)';
-    c.fillRect(-halfPs + 2.5, -halfPs + 3.5, ps, ps);
-
-    // Corrugated kraft cardboard box base + slightly darker recessed interior floor
-    c.fillStyle = '#a38b66';
-    c.strokeStyle = '#5a4932';
-    c.lineWidth = 1.1 * su;
-    c.fillRect(-halfPs, -halfPs, ps, ps);
-    c.strokeRect(-halfPs, -halfPs, ps, ps);
-
-    c.fillStyle = '#8b7553';
-    c.fillRect(-halfPs + 2.5, -halfPs + 2.5, ps - 5, ps - 5);
-    // Soft inner wall shadow around the recessed box edges
-    c.strokeStyle = 'rgba(32, 22, 12, 0.42)';
-    c.lineWidth = 2.0 * su;
-    c.strokeRect(-halfPs + 3, -halfPs + 3, ps - 6, ps - 6);
-
-    // Translucent oil & grease stains soaked into the cardboard bottom (visible where slices were pulled!)
-    drawSoftBlotch(c, 0, 0, 29, 28, 0.2, 66, 48, 24, 0.50);
-    drawSoftBlotch(c, 14, -8, 13, 11, -0.3, 58, 42, 20, 0.34);
-    drawSoftBlotch(c, 12, 12, 12, 10, 0.4, 58, 42, 20, 0.30);
-
-    // Stray toasted cornmeal crumbs & dried oregano specks left on the exposed cardboard
-    for (let i = 0; i < 26; i++) {
-      const cx = (pizzaRng() - 0.5) * (ps - 12);
-      const cy = (pizzaRng() - 0.5) * (ps - 12);
-      c.fillStyle = pizzaRng() > 0.35 ? 'rgba(176, 134, 72, 0.58)' : 'rgba(92, 42, 24, 0.48)';
-      c.fillRect(cx, cy, 0.9 + pizzaRng() * 1.1, 0.8 + pizzaRng() * 1.0);
-    }
-
-    // ---- Realistic Barnaby's Thin-Crust Tavern-Cut Pizza (Grid-Clipped w/ Pulled Edge Pieces) ----
-    const pr = 29.8;
-    const innerR = pr - 3.6;
-    const step = 12.2;
-    // 4x4 tavern-cut grid across the pie; exclude 5 pulled edge pieces cleanly so cardboard shows beneath
-    const missingCells = new Set(['3,0', '3,1', '3,2', '2,3', '0,3']);
-    const gridBounds = [-pr - 2, -step, 0, step, pr + 2];
-
-    const traceRemainingCells = () => {
-      c.beginPath();
-      for (let gx = 0; gx < 4; gx++) {
-        for (let gy = 0; gy < 4; gy++) {
-          if (missingCells.has(`${gx},${gy}`)) continue;
-          const x1 = gridBounds[gx], x2 = gridBounds[gx + 1];
-          const y1 = gridBounds[gy], y2 = gridBounds[gy + 1];
-          c.rect(x1, y1, x2 - x1, y2 - y1);
-        }
-      }
-    };
-
-    // Soft thickness shadow cast by the remaining pizza onto the greasy cardboard below
-    c.save();
-    c.translate(1.4, 1.8);
-    traceRemainingCells();
-    c.clip();
-    c.fillStyle = 'rgba(26, 16, 8, 0.55)';
-    c.beginPath();
-    c.arc(0, 0, pr, 0, TAU);
-    c.fill();
-    c.restore();
-
-    // Draw the layered, baked pizza clipped cleanly to the remaining tavern-cut pieces
-    c.save();
-    traceRemainingCells();
-    c.clip();
-
-    // 1. Crisp toasted golden-brown thin crust with oven-charred outer edge
-    const crustGrad = c.createRadialGradient(0, 0, innerR - 2, 0, 0, pr);
-    crustGrad.addColorStop(0, '#c69750');
-    crustGrad.addColorStop(0.58, '#ab7835');
-    crustGrad.addColorStop(0.88, '#875622');
-    crustGrad.addColorStop(1, '#5c3614');
-    c.fillStyle = crustGrad;
-    c.beginPath();
-    c.arc(0, 0, pr, 0, TAU);
-    c.fill();
-
-    // Subtle charred crust blisters along the rim
-    for (let i = 0; i < 18; i++) {
-      const a = (i / 18) * TAU + pizzaRng() * 0.25;
-      const br = innerR + 1.2 + pizzaRng() * 2.0;
-      drawSoftBlotch(c, Math.cos(a) * br, Math.sin(a) * br, 2.6, 1.6, a, 76, 42, 16, 0.45);
-    }
-
-    // 2. Rich marinara tomato sauce layer peeking out near the crust edge
-    const sauceGrad = c.createRadialGradient(0, 0, 6, 0, 0, innerR + 0.6);
-    sauceGrad.addColorStop(0, '#7d281a');
-    sauceGrad.addColorStop(0.82, '#8f301e');
-    sauceGrad.addColorStop(1, '#681f13');
-    c.fillStyle = sauceGrad;
-    c.beginPath();
-    c.arc(0, 0, innerR + 0.4, 0, TAU);
-    c.fill();
-
-    // 3. Melted baked mozzarella cheese with organic mottling & golden-brown toasted bubbles
-    const cheeseGrad = c.createRadialGradient(-3, -3, 3, 0, 0, innerR - 0.8);
-    cheeseGrad.addColorStop(0, '#d8b770');
-    cheeseGrad.addColorStop(0.65, '#c79e54');
-    cheeseGrad.addColorStop(1, '#b1833c');
-    c.fillStyle = cheeseGrad;
-    c.beginPath();
-    c.arc(0, 0, innerR - 0.8, 0, TAU);
-    c.fill();
-
-    // Organic melted cheese pockets, sauce peek-throughs & golden oven-browned blisters
-    for (let i = 0; i < 24; i++) {
-      const a = pizzaRng() * TAU;
-      const d = Math.sqrt(pizzaRng()) * (innerR - 3);
-      const px = Math.cos(a) * d, py = Math.sin(a) * d;
-      const kind = pizzaRng();
-      if (kind < 0.42) {
-        drawSoftBlotch(c, px, py, 3.8 + pizzaRng() * 3.5, 2.8 + pizzaRng() * 2.4, a, 224, 196, 132, 0.34);
-      } else if (kind < 0.78) {
-        drawSoftBlotch(c, px, py, 2.6 + pizzaRng() * 2.4, 2.0 + pizzaRng() * 1.8, a, 148, 92, 34, 0.36);
-      } else {
-        drawSoftBlotch(c, px, py, 2.4 + pizzaRng() * 2.0, 2.0 + pizzaRng() * 1.5, a, 134, 46, 28, 0.38);
-      }
-    }
-
-    // 4. Cupped pepperoni slices with dark crisp charred edges + Italian sausage crumbles
-    const pepSpots = [
-      [-17, -11], [-6, -18], [-19, 3], [-7, 6], [-16, 15],
-      [-5, -6], [5, -17], [6, 5], [16, -7], [-5, 18], [5, -5], [-17, -2]
-    ];
-    for (const [dx, dy] of pepSpots) {
-      c.fillStyle = '#4e160f';
-      c.beginPath();
-      c.arc(dx, dy, 2.5, 0, TAU);
-      c.fill();
-      c.fillStyle = '#8a3022';
-      c.beginPath();
-      c.arc(dx - 0.25, dy - 0.25, 1.9, 0, TAU);
-      c.fill();
-      c.fillStyle = 'rgba(225, 165, 128, 0.28)';
-      c.beginPath();
-      c.arc(dx - 0.7, dy - 0.7, 0.65, 0, TAU);
-      c.fill();
-    }
-
-    // Scattered savory sausage crumbles & dark oregano flecks
-    for (let i = 0; i < 22; i++) {
-      const a = pizzaRng() * TAU;
-      const d = Math.sqrt(pizzaRng()) * (innerR - 3.5);
-      const sx = Math.cos(a) * d, sy = Math.sin(a) * d;
-      c.fillStyle = pizzaRng() > 0.45 ? '#593722' : 'rgba(46, 62, 32, 0.62)';
-      c.beginPath();
-      c.ellipse(sx, sy, 1.1 + pizzaRng() * 0.9, 0.8 + pizzaRng() * 0.7, a, 0, TAU);
-      c.fill();
-    }
-
-    // 5. Crisp tavern-cut knife creases slicing across the melted cheese & pepperoni
-    c.strokeStyle = 'rgba(64, 34, 14, 0.62)';
-    c.lineWidth = 0.9 * su;
-    c.beginPath();
-    for (const off of [-step, 0, step]) {
-      c.moveTo(off, -pr); c.lineTo(off, pr);
-      c.moveTo(-pr, off); c.lineTo(pr, off);
-    }
-    c.stroke();
-
-    c.restore();
-
-    // ---- 3D Hinged Pizza Box Lid Opening Upward Toward the Viewer ----
-    // Foreshortened trapezoid flaring slightly wider at its raised outer edge (closer to overhead camera)
-    const lidW = 35;
-    const flare = 5.5;
-    c.save();
-    c.translate(-halfPs, 0);
-
-    // Cast shadow thrown leftward onto the coffee table beneath the raised lid + subtle shadow into box
-    c.fillStyle = 'rgba(6, 4, 2, 0.52)';
-    c.beginPath();
-    c.moveTo(0, -halfPs + 2);
-    c.lineTo(-lidW - 9, -halfPs - flare + 6);
-    c.lineTo(-lidW - 9, halfPs + flare + 6);
-    c.lineTo(0, halfPs + 4);
-    c.closePath();
-    c.fill();
-
-    // Subtle interior cast shadow from the upright lid falling onto the left side of the pizza
-    const innerLidShad = c.createLinearGradient(0, 0, 14, 0);
-    innerLidShad.addColorStop(0, 'rgba(18, 12, 6, 0.46)');
-    innerLidShad.addColorStop(1, 'rgba(18, 12, 6, 0)');
-    c.fillStyle = innerLidShad;
-    c.fillRect(0, -halfPs + 2, 14, ps - 4);
-
-    // Main angled lid plane: muted dim-basement cardboard lid, darker in the hinge crease & gently lit at raised lip
-    const lidGrad = c.createLinearGradient(0, 0, -lidW, 0);
-    lidGrad.addColorStop(0, '#5a4e3b');
-    lidGrad.addColorStop(0.32, '#766850');
-    lidGrad.addColorStop(0.82, '#8b7b60');
-    lidGrad.addColorStop(1, '#96866a');
-    c.fillStyle = lidGrad;
-    c.strokeStyle = '#433625';
-    c.lineWidth = 1.05 * su;
-    c.beginPath();
-    c.moveTo(0, -halfPs);
-    c.lineTo(-lidW, -halfPs - flare);
-    c.lineTo(-lidW, halfPs + flare);
-    c.lineTo(0, halfPs);
-    c.closePath();
-    c.fill();
-    c.stroke();
-
-    // Folded cardboard side-flaps visible along the top, bottom & raised outer front lip of the lid
-    c.fillStyle = '#685942';
-    c.beginPath();
-    c.moveTo(-lidW, -halfPs - flare);
-    c.lineTo(-lidW - 3.2, -halfPs - flare + 2.5);
-    c.lineTo(-lidW - 3.2, halfPs + flare - 2.5);
-    c.lineTo(-lidW, halfPs + flare);
-    c.closePath();
-    c.fill();
-    c.stroke();
-
-    // Subtle overhead catchlight along the elevated cardboard rim & dark hinge fold crease
-    c.strokeStyle = 'rgba(204, 188, 156, 0.28)';
-    c.lineWidth = 1.2 * su;
-    c.beginPath();
-    c.moveTo(-lidW + 0.5, -halfPs - flare + 1);
-    c.lineTo(-lidW + 0.5, halfPs + flare - 1);
-    c.stroke();
-
-    c.strokeStyle = 'rgba(34, 24, 14, 0.65)';
-    c.lineWidth = 1.4 * su;
-    c.beginPath();
-    c.moveTo(0, -halfPs);
-    c.lineTo(0, halfPs);
-    c.stroke();
-
-    // Upright tall vertical red Barnaby's "The Family Inn" crest logo stamped across the opening lid
-    c.save();
-    // Clip cleanly to the foreshortened trapezoid lid plane
-    c.beginPath();
-    c.moveTo(0, -halfPs);
-    c.lineTo(-lidW, -halfPs - flare);
-    c.lineTo(-lidW, halfPs + flare);
-    c.lineTo(0, halfPs);
-    c.closePath();
-    c.clip();
-
-    // Upright orientation matching the left-hinged lid: full tall vertical height along y, foreshortened across x
-    c.translate(-lidW * 0.51, 0);
-    c.scale(0.82, 1.06);
-
-    const barnabyRed = 'rgba(116, 44, 38, 0.60)';
-    c.strokeStyle = barnabyRed;
-    c.fillStyle = barnabyRed;
-    c.lineJoin = 'round';
-    c.lineCap = 'round';
-
-    // Continuous outer crest silhouette: arched top with pointed wingtips -> tall vertical walls -> flared bottom ogee banner
-    const traceFullCrest = () => {
-      c.beginPath();
-      // Top arched ogee crest from left pointed tip to right pointed tip
-      c.moveTo(-17.4, -21.2);
-      c.bezierCurveTo(-10.2, -22.2, -5.6, -27.4, 0, -27.4);
-      c.bezierCurveTo(5.6, -27.4, 10.2, -22.2, 17.4, -21.2);
-      // Right top wingtip tucking sharply inward to tall straight vertical wall
-      c.lineTo(13.4, -14.8);
-      c.lineTo(13.4, 8.6);
-      // Right lower scroll waist flaring out to pointed lower banner corner
-      c.quadraticCurveTo(13.6, 12.2, 17.6, 13.8);
-      c.lineTo(14.8, 19.6);
-      // Bottom symmetrical sweeping ogee arch underneath "FAMILY INN"
-      c.bezierCurveTo(8.8, 21.0, 4.8, 26.8, 0, 26.8);
-      c.bezierCurveTo(-4.8, 26.8, -8.8, 21.0, -14.8, 19.6);
-      // Left lower banner flare & tall straight vertical wall back up to top left wingtip
-      c.lineTo(-17.6, 13.8);
-      c.quadraticCurveTo(-13.6, 12.2, -13.4, 8.6);
-      c.lineTo(-13.4, -14.8);
-      c.closePath();
-    };
-
-    // Unbroken double red signboard outline (outer perimeter + evenly inset inner keyline)
-    c.lineWidth = 1.15;
-    traceFullCrest();
-    c.stroke();
-
-    c.save();
-    c.scale(0.89, 0.925);
-    c.lineWidth = 0.78;
-    traceFullCrest();
-    c.stroke();
-    c.restore();
-
-    // Clean horizontal divider under "BARNABYS" & gently arched divider beneath the wine bottle
-    c.lineWidth = 0.8;
-    c.beginPath();
-    c.moveTo(-11.9, -13.9);
-    c.lineTo(11.9, -13.9);
-    c.moveTo(-11.9, 8.4);
-    c.quadraticCurveTo(0, 6.4, 11.9, 8.4);
-    c.stroke();
-
-    // Signature inward wood-plank tick marks along both vertical inner signboard walls
-    c.lineWidth = 0.65;
-    c.beginPath();
-    for (const [ty, len] of [[-11.2, 3.2], [-6.8, 4.0], [-2.2, 3.0], [2.2, 3.8], [5.8, 3.0]]) {
-      c.moveTo(-11.9, ty); c.lineTo(-11.9 + len, ty);
-      c.moveTo(11.9, ty - 0.3); c.lineTo(11.9 - len, ty - 0.3);
-    }
-    c.stroke();
-
-    // Upright vertical wine bottle centered dead-straight in the tall middle panel
-    c.lineWidth = 1.0;
-    c.beginPath();
-    c.moveTo(-1.9, -12.6);
-    c.lineTo(1.9, -12.6);
-    c.lineTo(1.5, -11.3);
-    c.lineTo(1.55, -5.8);
-    // Graceful bulbous pear/Chianti flask body
-    c.bezierCurveTo(6.2, -4.4, 6.8, 3.4, 3.8, 5.5);
-    c.quadraticCurveTo(0, 6.4, -3.8, 5.5);
-    c.bezierCurveTo(-6.8, 3.4, -6.2, -4.4, -1.55, -5.8);
-    c.lineTo(-1.5, -11.3);
-    c.closePath();
-    c.stroke();
-
-    // Bottle neck lip ring & short pedestal base resting above the lower divider
-    c.lineWidth = 0.65;
-    c.beginPath();
-    c.moveTo(-1.6, -11.2); c.lineTo(1.6, -11.2);
-    c.moveTo(-2.6, 5.8); c.lineTo(-3.2, 7.2); c.lineTo(3.2, 7.2); c.lineTo(2.6, 5.8);
-    c.stroke();
-
-    // Horizontal oval "B" monogram emblem centered on the bottle belly
-    c.lineWidth = 0.72;
-    c.beginPath();
-    c.ellipse(0, 0.8, 3.4, 2.2, 0, 0, TAU);
-    c.stroke();
-    c.font = 'bold 3.6px Georgia, "Times New Roman", serif';
-    c.textAlign = 'center';
-    c.textBaseline = 'middle';
-    c.fillText('B', 0, 1.0);
-
-    // Helper for arched serif lettering inside the top & bottom banners
-    const drawArchedText = (text, radius, centerY, spanRad, font, flipBottom) => {
-      c.font = font;
-      c.textAlign = 'center';
-      c.textBaseline = 'middle';
-      const n = text.length;
-      for (let i = 0; i < n; i++) {
-        const t = n > 1 ? i / (n - 1) - 0.5 : 0;
-        const ang = t * spanRad;
-        c.save();
-        if (!flipBottom) {
-          c.translate(Math.sin(ang) * radius, centerY - Math.cos(ang) * radius);
-          c.rotate(ang);
-        } else {
-          c.translate(Math.sin(ang) * radius, centerY + Math.cos(ang) * radius);
-          c.rotate(-ang);
-        }
-        c.fillText(text[i], 0, 0);
-        c.restore();
-      }
-    };
-
-    // Bold arched "BARNABYS" filling the top banner above the straight divider
-    drawArchedText('BARNABYS', 34, 15.0, 0.78, 'bold 5.2px Georgia, "Times New Roman", serif', false);
-
-    // Small "THE" tucked beneath the bottle + bold sweeping "FAMILY INN" in the bottom banner
-    c.font = 'bold 2.8px Georgia, "Times New Roman", serif';
-    c.textAlign = 'center';
-    c.textBaseline = 'middle';
-    c.fillText('THE', 0, 11.4);
-    drawArchedText('FAMILY INN', 30, -12.6, 0.88, 'bold 4.4px Georgia, "Times New Roman", serif', true);
-
-    // Tiny ® registration mark tucked outside the lower-right banner wingtip
-    c.font = 'bold 2.4px Arial, sans-serif';
-    c.fillText('®', 16.4, 21.8);
-
-    c.restore();
-
-    c.restore();
-    c.restore();
-
-    // 2x larger casual magazines on the right side of the coffee table (top magazine: abstract "Auto Trader")
+    drawBarnabysPizzaBox(c, su);
     drawMagazine(c, 594, 366, 46, 36, -0.14, '#7f8a84', '#b89d68', su);
+    drawFordTraderMagazine(c, su);
 
-    // August 1993 "Classic FORD TRADER / AUTO TRADER" cover on top (15% larger, based on user reference)
-    {
-      const mx = 622, my = 344, mw = 38, mh = 50;
-      const hw = mw / 2, hh = mh / 2;
-      c.save();
-      c.translate(mx, my);
-      c.rotate(0.18);
-      c.scale(1.265, 1.265);
-
-      // Magazine drop shadow
-      c.fillStyle = 'rgba(6, 4, 3, 0.50)';
-      c.fillRect(-hw + 1.8, -hh + 2.2, mw, mh);
-
-      // Deep forest-green glossy cover stock (muted slightly for dim basement lighting)
-      const covGrad = c.createLinearGradient(-hw, -hh, hw, hh);
-      covGrad.addColorStop(0, '#184a3b');
-      covGrad.addColorStop(0.55, '#133e31');
-      covGrad.addColorStop(1, '#0e3026');
-      c.fillStyle = covGrad;
-      c.strokeStyle = 'rgba(18, 22, 18, 0.85)';
-      c.lineWidth = 0.8 * su;
-      c.fillRect(-hw, -hh, mw, mh);
-      c.strokeRect(-hw, -hh, mw, mh);
-
-      // Clip all cover graphics cleanly to the magazine trim edge
-      c.save();
-      c.beginPath();
-      c.rect(-hw, -hh, mw, mh);
-      c.clip();
-
-      // Subtle worn spine crease on the left edge
-      c.fillStyle = 'rgba(218, 214, 198, 0.14)';
-      c.fillRect(-hw, -hh, 1.1, mh);
-
-      // Top-left diagonal crimson corner ribbon ("100'S OF FORDS FOR SALE")
-      c.fillStyle = '#a4382c';
-      c.beginPath();
-      c.moveTo(-hw, -hh);
-      c.lineTo(-hw + 8.6, -hh);
-      c.lineTo(-hw, -hh + 8.6);
-      c.closePath();
-      c.fill();
-      c.fillStyle = 'rgba(235, 226, 206, 0.72)';
-      c.fillRect(-hw + 1.4, -hh + 1.9, 3.2, 0.55);
-      c.fillRect(-hw + 1.0, -hh + 3.0, 2.4, 0.55);
-
-      // Masthead: "Classic", "AUGUST 1993", and bold gold-cream "FORD TRADER"
-      c.fillStyle = '#d6bf70';
-      c.textAlign = 'center';
-      c.textBaseline = 'middle';
-      c.font = 'italic bold 2.6px Georgia, "Times New Roman", serif';
-      c.fillText('Classic', 0.4, -hh + 2.2);
-      c.font = 'bold 1.65px Georgia, serif';
-      c.fillText('AUGUST 1993', 13.0, -hh + 1.9);
-      c.font = 'bold 4.7px Georgia, "Times New Roman", serif';
-      c.fillText('FORD TRADER', 0.5, -hh + 5.5);
-
-      // Upper-left rounded cream "AUTO TRADER" badge
-      c.fillStyle = '#cfc6b0';
-      roundedRectPath(c, -hw + 1.7, -hh + 8.2, 12.6, 5.4, 1.2);
-      c.fill();
-      c.fillStyle = '#a62c24';
-      c.font = '900 2.35px "Arial Black", Arial, sans-serif';
-      c.fillText('AUTO', -hw + 8.0, -hh + 9.9);
-      c.fillText('TRADER', -hw + 8.0, -hh + 12.1);
-      c.fillStyle = '#1b1d1c';
-      c.fillRect(-hw + 2.5, -hh + 13.9, 10.8, 0.55);
-
-      // Helper for jagged promotional starburst stickers
-      const drawStarburst = (sx, sy, rx, ry, spikes, fill, stroke) => {
-        c.beginPath();
-        for (let i = 0; i < spikes * 2; i++) {
-          const a = (i / (spikes * 2)) * TAU - Math.PI / 2;
-          const rMul = i % 2 === 0 ? 1 : 0.64;
-          const px = sx + Math.cos(a) * rx * rMul;
-          const py = sy + Math.sin(a) * ry * rMul;
-          if (i === 0) c.moveTo(px, py);
-          else c.lineTo(px, py);
-        }
-        c.closePath();
-        c.fillStyle = fill;
-        c.fill();
-        if (stroke) {
-          c.strokeStyle = stroke;
-          c.lineWidth = 0.35;
-          c.stroke();
-        }
-      };
-
-      // Overlapping jagged yellow "$29.95" starburst sticker beneath the AUTO TRADER badge
-      drawStarburst(-hw + 5.1, -hh + 14.5, 3.8, 3.6, 14, '#d8be52', '#1c1812');
-      c.fillStyle = '#9e261e';
-      c.fillRect(-hw + 3.4, -hh + 13.2, 3.4, 0.65);
-      c.fillRect(-hw + 3.0, -hh + 14.5, 4.2, 1.0);
-
-      // Hero Red 1967/68 Shelby Mustang Fastback illustration facing left (upper right)
-      {
-        // Subtle underside drop shadow
-        c.fillStyle = 'rgba(6, 12, 10, 0.55)';
-        c.beginPath();
-        c.ellipse(6.4, -10.8, 10.6, 1.5, -0.05, 0, TAU);
-        c.fill();
-
-        // Main sleek red fastback body silhouette
-        c.fillStyle = '#b9342a';
-        c.strokeStyle = '#381210';
-        c.lineWidth = 0.45;
-        c.beginPath();
-        c.moveTo(-4.4, -12.6); // front nose
-        c.lineTo(-3.8, -13.6); // front fender corner
-        c.lineTo(2.4, -14.2);  // hood base
-        c.lineTo(6.0, -16.1);  // windshield top
-        c.lineTo(11.0, -16.0); // fastback roof crest
-        c.lineTo(16.0, -14.2); // fastback slope to decklid
-        c.lineTo(17.1, -13.7); // rear spoiler lip
-        c.lineTo(16.7, -11.8); // rear bumper
-        c.lineTo(14.5, -11.4);
-        c.lineTo(-2.2, -10.9); // lower rocker
-        c.lineTo(-4.2, -11.6);
-        c.closePath();
-        c.fill();
-        c.stroke();
-
-        // Dark tinted fastback cabin glass & white window pillar highlight
-        c.fillStyle = '#1e272b';
-        c.beginPath();
-        c.moveTo(3.2, -14.2);
-        c.lineTo(6.1, -15.7);
-        c.lineTo(10.8, -15.6);
-        c.lineTo(12.2, -14.2);
-        c.closePath();
-        c.fill();
-        c.strokeStyle = 'rgba(218, 224, 224, 0.65)';
-        c.lineWidth = 0.45;
-        c.beginPath();
-        c.moveTo(6.4, -15.6); c.lineTo(7.1, -14.2);
-        c.stroke();
-
-        // Crisp white GT500 lower side stripe & front chrome bumper glint
-        c.strokeStyle = '#dcd7c8';
-        c.lineWidth = 0.55;
-        c.beginPath();
-        c.moveTo(3.5, -11.5); c.lineTo(11.3, -11.9);
-        c.stroke();
-        c.fillStyle = '#d4d4cc';
-        c.fillRect(-4.6, -12.1, 3.6, 0.6);
-
-        // Two dark tires with bright silver rally wheel hubs
-        for (const [wx, wy] of [[1.4, -11.1], [13.5, -11.8]]) {
-          c.fillStyle = '#121314';
-          c.beginPath();
-          c.arc(wx, wy, 1.85, 0, TAU);
-          c.fill();
-          c.fillStyle = '#cfd1cc';
-          c.beginPath();
-          c.arc(wx, wy, 0.92, 0, TAU);
-          c.fill();
-        }
-      }
-
-      // Thin gold-yellow "NATIONAL EDITION" + "$3.50" divider row
-      c.fillStyle = '#d6bf70';
-      c.font = 'bold 1.85px Arial, sans-serif';
-      c.fillText('NATIONAL EDITION', 0.5, -hh + 16.5);
-      c.font = 'bold 1.6px Arial, sans-serif';
-      c.fillText('$3.50', hw - 3.6, -hh + 16.5);
-
-      // 2x2 Cream-Framed Photo Classifieds Grid (matching the 4 exact cars in the reference!)
-      const gridCards = [
-        { col: 0, row: 0, sky: '#363c36', ground: '#6d6b64', kind: 'fox83' },
-        { col: 1, row: 0, sky: '#49433b', ground: '#323436', kind: 'tbird65' },
-        { col: 0, row: 1, sky: '#555249', ground: '#455f38', kind: 'boss70' },
-        { col: 1, row: 1, sky: '#4e4d44', ground: '#47613a', kind: 'cobra91' }
-      ];
-      const gx0 = -hw + 1.8, gy0 = -hh + 17.8;
-      const cardW = 16.4, cardH = 11.4, gapX = 1.6, gapY = 1.2;
-
-      for (const card of gridCards) {
-        const cx = gx0 + card.col * (cardW + gapX);
-        const cy = gy0 + card.row * (cardH + gapY);
-
-        // Warm cream-tan classifieds photo card
-        c.fillStyle = '#cfc5ae';
-        c.fillRect(cx, cy, cardW, cardH);
-
-        // Inset photo rectangle
-        const px = cx + 0.7, py = cy + 0.65, pw = cardW - 1.4, ph = 7.2;
-        c.fillStyle = card.sky;
-        c.fillRect(px, py, pw, ph * 0.52);
-        c.fillStyle = card.ground;
-        c.fillRect(px, py + ph * 0.52, pw, ph * 0.48);
-
-        // Car silhouette matching each specific reference photo
-        if (card.kind === 'fox83') {
-          // 1983 Mustang: two-tone amber/tan to light silver fade
-          const g = c.createLinearGradient(px + 2, py, px + pw - 2, py);
-          g.addColorStop(0, '#965d38');
-          g.addColorStop(0.5, '#c89a5c');
-          g.addColorStop(1, '#c8cac8');
-          c.fillStyle = g;
-          c.fillRect(px + 2.0, py + 3.2, pw - 3.6, 2.3);
-          c.fillRect(px + 3.4, py + 2.0, pw - 8.2, 1.5);
-          c.fillStyle = '#202426';
-          c.fillRect(px + 4.0, py + 2.2, 4.2, 1.0);
-          c.beginPath();
-          c.arc(px + 4.0, py + 5.5, 0.9, 0, TAU);
-          c.arc(px + pw - 5.2, py + 5.5, 1.0, 0, TAU);
-          c.fill();
-        } else if (card.kind === 'tbird65') {
-          // 1965 T-Bird: sleek long cream-white classic coupe
-          c.fillStyle = '#dedad0';
-          c.fillRect(px + 1.4, py + 3.3, pw - 2.6, 2.1);
-          c.fillRect(px + 5.6, py + 2.0, 5.4, 1.5);
-          c.fillStyle = '#2a2f32';
-          c.fillRect(px + 6.1, py + 2.2, 4.3, 1.0);
-          c.fillStyle = '#181a1c';
-          c.beginPath();
-          c.arc(px + 5.2, py + 5.4, 1.0, 0, TAU);
-          c.arc(px + pw - 3.4, py + 5.3, 0.85, 0, TAU);
-          c.fill();
-        } else if (card.kind === 'boss70') {
-          // 1970 Boss 302: grabber turquoise-teal with black hood & side stripe
-          c.fillStyle = '#1c8c8e';
-          c.fillRect(px + 1.8, py + 3.1, pw - 3.6, 2.4);
-          c.fillRect(px + 3.5, py + 1.9, 6.2, 1.5);
-          c.fillStyle = '#181c1e';
-          c.fillRect(px + 7.2, py + 3.1, 4.8, 0.7);
-          c.fillRect(px + 4.0, py + 2.1, 4.8, 1.0);
-          c.beginPath();
-          c.arc(px + 3.6, py + 5.5, 0.9, 0, TAU);
-          c.arc(px + 8.6, py + 5.6, 1.05, 0, TAU);
-          c.fill();
-        } else {
-          // 1991 A/C Cobra Replica: bright red roadster with twin white racing stripes
-          c.fillStyle = '#b93028';
-          c.beginPath();
-          c.ellipse(px + pw * 0.52, py + 4.2, 5.4, 2.0, -0.05, 0, TAU);
-          c.fill();
-          c.fillStyle = '#222629';
-          c.fillRect(px + 6.0, py + 1.8, 4.6, 1.4);
-          // Twin iconic white Cobra racing stripes across the nose
-          c.strokeStyle = '#e0dcd2';
-          c.lineWidth = 0.75;
-          c.beginPath();
-          c.moveTo(px + 5.4, py + 2.7); c.lineTo(px + 3.8, py + 5.2);
-          c.moveTo(px + 6.7, py + 2.7); c.lineTo(px + 5.2, py + 5.3);
-          c.stroke();
-          c.fillStyle = '#181a1b';
-          c.beginPath();
-          c.ellipse(px + 9.2, py + 5.4, 1.15, 1.25, 0, 0, TAU);
-          c.fill();
-        }
-
-        // Tiny dark classifieds ad description lines below each photo
-        c.fillStyle = 'rgba(34, 32, 26, 0.58)';
-        c.fillRect(px, py + ph + 0.7, pw * 0.95, 0.55);
-        c.fillRect(px, py + ph + 1.6, pw * 0.88, 0.55);
-        c.fillRect(px, py + ph + 2.5, pw * 0.62, 0.55);
-      }
-
-      // Bottom strip: UPC barcode (left), yellow ad text (center), wide yellow 1-800 starburst (right)
-      const by0 = -hh + 42.6;
-      c.fillStyle = '#d2cab6';
-      c.fillRect(-hw + 1.8, by0, 9.4, 4.4);
-      c.fillStyle = '#181816';
-      for (let bx = -hw + 2.4, i = 0; bx < -hw + 10.6; bx += 0.75, i++) {
-        c.fillRect(bx, by0 + 0.4, (i % 3 === 0) ? 0.48 : 0.25, 3.2);
-      }
-
-      // Center yellow "Advertise Your Vehicle With Photo" lines
-      c.fillStyle = '#d6bf70';
-      c.fillRect(-5.8, by0 + 0.5, 6.2, 0.65);
-      c.fillRect(-6.2, by0 + 1.6, 7.0, 0.65);
-      c.fillRect(-5.6, by0 + 2.7, 5.8, 0.65);
-      c.fillRect(-4.8, by0 + 3.7, 4.2, 0.45);
-
-      // Right wide jagged yellow starburst with bold red 1-800 number strip
-      drawStarburst(9.4, by0 + 2.2, 8.2, 2.7, 16, '#d8be52', '#1a2822');
-      c.fillStyle = '#b42e24';
-      c.fillRect(3.9, by0 + 1.75, 11.0, 1.15);
-
-      // Bottom yellow footer tagline strip ("Collectable and High Performance Fords & Parts For Sale")
-      c.fillStyle = '#d6bf70';
-      c.fillRect(-hw + 2.2, hh - 1.7, mw - 4.4, 0.85);
-
-      // Subtle aged gloss sheen across cover
-      const sheen = c.createLinearGradient(-hw, -hh, hw, hh);
-      sheen.addColorStop(0, 'rgba(255, 250, 236, 0.08)');
-      sheen.addColorStop(0.5, 'rgba(255, 250, 236, 0)');
-      sheen.addColorStop(1, 'rgba(0, 0, 0, 0.14)');
-      c.fillStyle = sheen;
-      c.fillRect(-hw, -hh, mw, mh);
-
-      c.restore();
-      c.restore();
-    }
-
-    // Two opaque bar coasters resting on the right side of the coffee table (centered at x=614)
     for (const [dx, dy] of [[602, 334], [626, 368]]) {
-      c.fillStyle = 'rgba(6, 4, 3, 0.52)';
-      c.beginPath();
-      c.arc(dx + 1.5, dy + 2.2, 8.6, 0, TAU);
-      c.fill();
-
-      // Solid opaque muted cork/cardboard coaster disc
-      c.fillStyle = '#755e43';
-      c.strokeStyle = '#3d2f20';
-      c.lineWidth = 1.1 * su;
-      c.beginPath();
-      c.arc(dx, dy, 8.2, 0, TAU);
-      c.fill();
-      c.stroke();
-
-      // Subtle inner printed coaster ring & central drink ring mark
-      c.strokeStyle = '#53412d';
-      c.lineWidth = 0.9 * su;
-      c.beginPath();
-      c.arc(dx, dy, 6.2, 0, TAU);
-      c.stroke();
-
-      c.fillStyle = '#634f38';
-      c.strokeStyle = '#8b7355';
-      c.lineWidth = 0.8 * su;
-      c.beginPath();
-      c.arc(dx, dy, 3.8, 0, TAU);
-      c.fill();
-      c.stroke();
+      drawCircle(c, dx + 1.5, dy + 2.2, 8.6, 'rgba(6, 4, 3, 0.52)');
+      drawCircle(c, dx, dy, 8.2, '#755e43', '#3d2f20', 1.1 * su);
+      drawCircle(c, dx, dy, 6.2, null, '#53412d', 0.9 * su);
+      drawCircle(c, dx, dy, 3.8, '#634f38', '#8b7355', 0.8 * su);
     }
   }
 
-  // 5. Asteroids Cocktail Table Base & Worn Leather Chair (shifted down to leave wall-side seating room)
   function drawAsteroidsBaseAndChair(c, su) {
-    const ax = 846, ay = 254, aw = 118, ah = 72;
+    const { x: ax, y: ay, w: aw, h: ah } = LAYOUT.asteroids;
 
-    // Grounded floor shadow beneath cocktail cabinet
     c.fillStyle = 'rgba(4, 4, 5, 0.56)';
     roundedRectPath(c, ax - 3, ay + 5, aw + 7, ah + 6, 9);
     c.fill();
 
-    // Dark recessed cabinet base under the smoked glass tabletop
-    const cabGrad = c.createLinearGradient(ax, ay, ax + aw, ay + ah);
-    cabGrad.addColorStop(0, '#2a292b');
-    cabGrad.addColorStop(0.5, '#1d1d1f');
-    cabGrad.addColorStop(1, '#141416');
-    c.fillStyle = cabGrad;
+    c.fillStyle = linGrad(c, ax, ay, ax + aw, ay + ah, [[0, '#2a292b'], [0.5, '#1d1d1f'], [1, '#141416']]);
     c.strokeStyle = '#62696e';
     c.lineWidth = 1.4 * su;
     roundedRectPath(c, ax, ay, aw, ah, 8);
     c.fill();
     c.stroke();
 
-    // Deep dark CRT monitor well in the center beneath the glass
-    c.fillStyle = '#090c0e';
-    c.strokeStyle = '#383e42';
-    c.lineWidth = 1.1 * su;
-    c.fillRect(ax + 29, ay + 12, 60, 48);
-    c.strokeRect(ax + 29, ay + 12, 60, 48);
-
-    // Small player control button dots visible along top & bottom player edges
+    drawBox(c, ax + 29, ay + 12, 60, 48, '#090c0e', '#383e42', 1.1 * su);
     for (const py of [ay + 5.5, ay + ah - 5.5]) {
-      for (const px of [ax + 45, ax + 53, ax + 65, ax + 73]) {
-        c.fillStyle = '#b4b0a6';
-        c.beginPath();
-        c.arc(px, py, 1.7, 0, TAU);
-        c.fill();
-      }
+      for (const px of [ax + 45, ax + 53, ax + 65, ax + 73]) drawCircle(c, px, py, 1.7, '#b4b0a6');
     }
 
-    // 50% bigger worn leather chair tucked below Asteroids (turned 3 degrees counterclockwise)
+    // Worn leather chair tucked below Asteroids (turned 3 degrees counterclockwise)
     const chx = 873, chy = 334, chw = 64, chh = 54;
     c.save();
     c.translate(chx + chw / 2, chy + chh / 2);
     c.rotate((-3 * Math.PI) / 180);
-
     c.fillStyle = 'rgba(4, 3, 3, 0.55)';
     roundedRectPath(c, -chw / 2 - 3, -chh / 2 + 5, chw + 8, chh + 3, 7);
     c.fill();
-
     fillWornLeather(c, -chw / 2, -chh / 2, chw, chh - 10, 6, su, -chw * 0.02, -chh * 0.06);
     fillWornLeather(c, -chw / 2 - 3, chh / 2 - 13, chw + 6, 13, 5, su, 0, chh / 2 - 7);
     c.restore();
   }
 
-  // 6. Stand-Up Lunar Lander Cabinet — Neutral Matte Gray with Heavy Settled Dust on Top
-  function drawDustyLanderStatic(c, su) {
+  function drawDustyLander(c, su) {
     const rng = makeRng(1979);
-    const lx = 846, ly = 466, lw = 118, lh = 90;
-    const cpx = 854, cpy = 438, cpw = 102, cph = 28;
+    const { x: lx, y: ly, w: lw, h: lh, deckX: cpx, deckY: cpy, deckW: cpw, deckH: cph } = LAYOUT.lander;
 
-    // Grounded cast shadow around the heavy stand-up cabinet & control deck
-    c.fillStyle = 'rgba(4, 4, 5, 0.62)';
-    c.fillRect(lx - 5, ly + 4, lw + 8, lh + 6);
-    c.fillRect(cpx - 3, cpy + 3, cpw + 6, cph + 4);
+    drawBox(c, lx - 5, ly + 4, lw + 8, lh + 6, 'rgba(4, 4, 5, 0.62)');
+    drawBox(c, cpx - 3, cpy + 3, cpw + 6, cph + 4, 'rgba(4, 4, 5, 0.62)');
 
-    // Protruding control deck on the north side facing Asteroids
-    const deckGrad = c.createLinearGradient(0, cpy, 0, cpy + cph);
-    deckGrad.addColorStop(0, '#3a3c40');
-    deckGrad.addColorStop(1, '#26282b');
-    c.fillStyle = deckGrad;
-    c.strokeStyle = '#5a5c60';
-    c.lineWidth = 1.2 * su;
-    c.fillRect(cpx, cpy, cpw, cph);
-    c.strokeRect(cpx, cpy, cpw, cph);
-
-    // Subtle dust collected along the rear edge of the control deck
+    // North-facing control deck with thruster stick & buttons
+    drawBox(c, cpx, cpy, cpw, cph, linGrad(c, 0, cpy, 0, cpy + cph, [[0, '#3a3c40'], [1, '#26282b']]), '#5a5c60', 1.2 * su);
     drawSoftBlotch(c, cpx + cpw * 0.5, cpy + cph - 5, cpw * 0.48, 8, 0, 178, 178, 172, 0.22);
+    drawCircle(c, cpx + 25, cpy + 14, 5.2, '#1b1c1e', '#8b8e94', 1.1 * su);
+    drawCircle(c, cpx + 24, cpy + 13, 1.8, '#c4c6ca');
+    for (const bx of [cpx + 54, cpx + 67, cpx + 80]) drawCircle(c, bx, cpy + 14, 2.7, '#b4b2aa', '#252628', 0.9 * su);
 
-    // Thruster stick & worn arcade buttons on the control deck
-    c.fillStyle = '#1b1c1e';
-    c.strokeStyle = '#8b8e94';
-    c.lineWidth = 1.1 * su;
-    c.beginPath();
-    c.arc(cpx + 25, cpy + 14, 5.2, 0, TAU);
-    c.fill();
-    c.stroke();
-    c.fillStyle = '#c4c6ca';
-    c.beginPath();
-    c.arc(cpx + 24, cpy + 13, 1.8, 0, TAU);
-    c.fill();
-
-    for (const bx of [cpx + 54, cpx + 67, cpx + 80]) {
-      c.fillStyle = '#b4b2aa';
-      c.strokeStyle = '#252628';
-      c.lineWidth = 0.9 * su;
-      c.beginPath();
-      c.arc(bx, cpy + 14, 2.7, 0, TAU);
-      c.fill();
-      c.stroke();
-    }
-
-    // Stand-up cabinet neutral gray roof (matched to Asteroids' 118px width)
-    const roofGrad = c.createLinearGradient(lx, ly, lx + lw, ly + lh);
-    roofGrad.addColorStop(0, PALETTE.landerGrayTop);
-    roofGrad.addColorStop(0.55, PALETTE.landerGrayMid);
-    roofGrad.addColorStop(1, PALETTE.landerGrayDark);
-    c.fillStyle = roofGrad;
-    c.strokeStyle = '#6c6e73';
-    c.lineWidth = 1.5 * su;
-    c.fillRect(lx, ly, lw, lh);
-    c.strokeRect(lx, ly, lw, lh);
-
-    // Marquee top roof strip near the front (north) edge
-    c.fillStyle = '#3b3d41';
-    c.fillRect(lx + 1, ly + 1, lw - 2, 11);
+    // Neutral gray cabinet roof & marquee strip
+    drawBox(c, lx, ly, lw, lh, linGrad(c, lx, ly, lx + lw, ly + lh, [
+      [0, PALETTE.landerGrayTop], [0.55, PALETTE.landerGrayMid], [1, PALETTE.landerGrayDark]
+    ]), '#6c6e73', 1.5 * su);
+    drawBox(c, lx + 1, ly + 1, lw - 2, 11, '#3b3d41');
     c.strokeStyle = 'rgba(20, 20, 22, 0.65)';
     c.lineWidth = 1.1 * su;
     c.beginPath();
-    c.moveTo(lx, ly + 12);
-    c.lineTo(lx + lw, ly + 12);
+    c.moveTo(lx, ly + 12); c.lineTo(lx + lw, ly + 12);
     c.stroke();
 
-    // ---- Heavy Settled Basement Dust Layer across the Neutral-Gray Top ----
+    // Heavy settled basement dust blanket, drifts, wipe smudge & grit specks
     c.save();
     c.beginPath();
     c.rect(lx + 1, ly + 1, lw - 2, lh - 2);
     c.clip();
+    drawBox(c, lx, ly + 12, lw, lh - 12, linGrad(c, lx, ly + 12, lx + lw * 0.4, ly + lh, [
+      [0, 'rgba(186, 185, 178, 0.24)'], [0.5, 'rgba(196, 195, 188, 0.38)'], [1, 'rgba(208, 206, 198, 0.50)']
+    ]));
 
-    // Broad chalky gray-beige blanket of dust (thicker toward the back/wall corners)
-    const dustBlanket = c.createLinearGradient(lx, ly + 12, lx + lw * 0.4, ly + lh);
-    dustBlanket.addColorStop(0, 'rgba(186, 185, 178, 0.24)');
-    dustBlanket.addColorStop(0.5, 'rgba(196, 195, 188, 0.38)');
-    dustBlanket.addColorStop(1, 'rgba(208, 206, 198, 0.50)');
-    c.fillStyle = dustBlanket;
-    c.fillRect(lx, ly + 12, lw, lh - 12);
-
-    // Fluffy uneven dust drifts settled along the marquee seam, right wall & back corners
     const dustDrifts = [
       [lx + 24, ly + 22, 34, 14, 0.08, 210, 208, 200, 0.42],
       [lx + 84, ly + 26, 40, 16, -0.1, 212, 210, 202, 0.40],
@@ -1804,98 +1237,79 @@
       [lx + 62, ly + 50, 42, 24, 0.14, 198, 196, 190, 0.34],
       [lx + 58, ly + 6, 48, 7, 0, 200, 198, 192, 0.30]
     ];
-    for (const [x, y, rx, ry, rot, r, g, b, a] of dustDrifts) {
-      drawSoftBlotch(c, x, y, rx, ry, rot, r, g, b, a);
-    }
-
-    // Subtle disturbed finger/sleeve smudge cutting lightly through the dust near the front-left
+    for (const d of dustDrifts) drawSoftBlotch(c, ...d);
     drawSoftBlotch(c, lx + 34, ly + 38, 18, 8, -0.35, 62, 64, 68, 0.34);
 
-    // Fine dusty grit & lint specks scattered densely across the cabinet top
     for (let i = 0; i < 165; i++) {
-      const dx = lx + 2 + rng() * (lw - 4);
-      const dy = ly + 2 + rng() * (lh - 4);
-      const sz = 0.8 + rng() * 1.9;
+      const dx = lx + 2 + rng() * (lw - 4), dy = ly + 2 + rng() * (lh - 4), sz = 0.8 + rng() * 1.9;
       c.fillStyle = `rgba(224, 222, 214, ${(0.16 + rng() * 0.34).toFixed(3)})`;
       c.fillRect(dx, dy, sz, sz * (0.7 + rng() * 0.6));
     }
-
     c.restore();
   }
 
-  function ensureRoomCache() {
-    if (!roomDirty) return;
-    roomDirty = false;
+  // =========================================================================
+  // 6. OFFSCREEN ROOM CACHE & LIVE OVERLAYS
+  // =========================================================================
 
+  function ensureRoomCache() {
+    if (!state.roomDirty) return;
+    state.roomDirty = false;
+
+    const { viewW, viewH, dpr, worldScale, worldOffsetX, worldOffsetY } = state;
     roomCanvas.width = Math.max(1, Math.round(viewW * dpr));
     roomCanvas.height = Math.max(1, Math.round(viewH * dpr));
     rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // Pure black outer abyss — feels like peering down into a dimly lit basement room
-    rctx.fillStyle = '#000';
-    rctx.fillRect(0, 0, viewW, viewH);
+    drawBox(rctx, 0, 0, viewW, viewH, '#000');
 
     const su = 1 / worldScale;
     rctx.save();
     rctx.translate(worldOffsetX, worldOffsetY);
     rctx.scale(worldScale, worldScale);
+    if (SUPPORTS_CTX_FILTER) rctx.filter = `blur(${(0.45 * worldScale).toFixed(2)}px)`;
 
-    // Subtle basement soft-wash matching Cable TV & Feed the Fish (keeps top-down scene minimal & cohesive)
-    if (SUPPORTS_CTX_FILTER) {
-      rctx.filter = `blur(${(0.45 * worldScale).toFixed(2)}px)`;
-    }
     drawWallsAndFloor(rctx, su);
-    drawTvNookStatic(rctx, su);
-    drawBarStatic(rctx, su);
-    drawLeatherFurnitureAndTable(rctx, su);
+    drawTvNook(rctx, su);
+    drawBar(rctx, su);
+    drawSeating(rctx, su);
+    drawSideTableAndLamp(rctx, su);
+    drawCoffeeTable(rctx, su);
     drawAsteroidsBaseAndChair(rctx, su);
-    drawDustyLanderStatic(rctx, su);
+    drawDustyLander(rctx, su);
     rctx.restore();
 
-    // Elliptical peering-from-above outer fade to pure black matched to the wide rectangular room
+    // Elliptical peering-from-above outer fade to pure black
     rctx.save();
     rctx.translate(worldOffsetX + 600 * worldScale, worldOffsetY + 365 * worldScale);
     rctx.scale(1, 0.64);
-    const peerFade = rctx.createRadialGradient(0, 0, 315 * worldScale, 0, 0, 470 * worldScale);
-    peerFade.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    peerFade.addColorStop(0.55, 'rgba(0, 0, 0, 0.22)');
-    peerFade.addColorStop(0.84, 'rgba(0, 0, 0, 0.78)');
-    peerFade.addColorStop(1, 'rgba(0, 0, 0, 0.98)');
-    rctx.fillStyle = peerFade;
-    rctx.fillRect(-viewW, -viewH * 2, viewW * 2, viewH * 4);
+    drawBox(rctx, -viewW, -viewH * 2, viewW * 2, viewH * 4, radGrad(rctx, 0, 0, 315 * worldScale, 0, 0, 470 * worldScale, [
+      [0, 'rgba(0, 0, 0, 0)'], [0.55, 'rgba(0, 0, 0, 0.22)'],
+      [0.84, 'rgba(0, 0, 0, 0.78)'], [1, 'rgba(0, 0, 0, 0.98)']
+    ]));
     rctx.restore();
   }
 
-  // ---- Lightweight Live Overlays (Animated Fish, TV Glow & Asteroids Glass Top) ----
-
   function drawLiveDetails(su) {
-    // 1. Subtle live CRT screen flicker spilling softly onto the floor in front of the TV (centered at x=614)
-    const flicker = 0.095 + Math.sin(frame * 0.08) * 0.014 + Math.sin(frame * 0.23) * 0.008;
-    const tvGlow = ctx.createRadialGradient(614, 224, 6, 614, 260, 125);
-    tvGlow.addColorStop(0, `rgba(195, 220, 232, ${(flicker * 1.45).toFixed(3)})`);
-    tvGlow.addColorStop(0.5, `rgba(145, 178, 196, ${(flicker * 0.55).toFixed(3)})`);
-    tvGlow.addColorStop(1, 'rgba(120, 150, 170, 0)');
-    ctx.fillStyle = tvGlow;
-    ctx.beginPath();
-    ctx.moveTo(548, 216);
-    ctx.lineTo(680, 216);
-    ctx.lineTo(734, 326);
-    ctx.lineTo(494, 326);
-    ctx.closePath();
+    const t60 = state.elapsed * 60; // normalized to 60Hz ticks for consistent speed across refresh rates
+
+    // 1. Subtle CRT screen flicker on floor in front of TV
+    const flicker = 0.095 + Math.sin(t60 * 0.08) * 0.014 + Math.sin(t60 * 0.23) * 0.008;
+    ctx.fillStyle = radGrad(ctx, LAYOUT.tvCenterX, 224, 6, LAYOUT.tvCenterX, 260, 125, [
+      [0, `rgba(195, 220, 232, ${(flicker * 1.45).toFixed(3)})`],
+      [0.5, `rgba(145, 178, 196, ${(flicker * 0.55).toFixed(3)})`],
+      [1, 'rgba(120, 150, 170, 0)']
+    ]);
+    tracePoly(ctx, [[548, 216], [680, 216], [734, 326], [494, 326]]);
     ctx.fill();
 
-    // 2. Tiny colored metallic blue-silver barracuda lazily drifting inside the neutral-water tank
-    const tx = 285, ty = 336, tw = 36, th = 66;
-    const swimY = ty + th / 2 + Math.sin(frame * 0.0055) * 15;
-    const dir = Math.cos(frame * 0.0055) >= 0 ? 1 : -1;
-    const fx = tx + tw / 2;
-    const wag = Math.sin(frame * 0.045) * 1.4;
+    // 2. Lazily drifting metallic blue-silver barracuda inside the aquarium
+    const { x: tx, y: ty, w: tw, h: th } = LAYOUT.tank;
+    const swimY = ty + th / 2 + Math.sin(t60 * 0.0055) * 15;
+    const dir = Math.cos(t60 * 0.0055) >= 0 ? 1 : -1;
+    const fx = tx + tw / 2, wag = Math.sin(t60 * 0.045) * 1.4;
 
-    const fishGrad = ctx.createLinearGradient(fx - 3, swimY, fx + 3, swimY);
-    fishGrad.addColorStop(0, '#c8dce2');
-    fishGrad.addColorStop(0.5, '#4c798b');
-    fishGrad.addColorStop(1, '#c8dce2');
-    ctx.fillStyle = fishGrad;
+    ctx.fillStyle = linGrad(ctx, fx - 3, swimY, fx + 3, swimY, [[0, '#c8dce2'], [0.5, '#4c798b'], [1, '#c8dce2']]);
     ctx.strokeStyle = '#1b313a';
     ctx.lineWidth = 0.8 * su;
     ctx.beginPath();
@@ -1909,107 +1323,72 @@
     ctx.fill();
     ctx.stroke();
 
-    // Subtle steel-blue dorsal spine accent & bright silver nose glint on the barracuda
     ctx.strokeStyle = '#244552';
     ctx.lineWidth = 1.0 * su;
     ctx.beginPath();
     ctx.moveTo(fx, swimY + dir * 4);
     ctx.lineTo(fx + wag * 0.35, swimY - dir * 4.5);
     ctx.stroke();
-    ctx.fillStyle = '#e6c367';
-    ctx.beginPath();
-    ctx.arc(fx, swimY + dir * 4.6, 0.9, 0, TAU);
-    ctx.fill();
+    drawCircle(ctx, fx, swimY + dir * 4.6, 0.9, '#e6c367');
 
-    // Subtle glass shimmer across the top of the aquarium
     ctx.strokeStyle = 'rgba(218, 228, 230, 0.22)';
     ctx.lineWidth = 1.2 * su;
     ctx.beginPath();
     ctx.moveTo(tx + 6, ty + 10); ctx.lineTo(tx + 18, ty + 6);
     ctx.stroke();
 
-    // 3. Asteroids Cocktail Table — live vector CRT underneath a glossy smoked-glass top!
-    const ax = 846, ay = 254, aw = 118, ah = 72;
+    // 3. Asteroids cocktail CRT vectors beneath glossy smoked-glass top
+    const { x: ax, y: ay, w: aw, h: ah } = LAYOUT.asteroids;
     const scx = ax + 59, scy = ay + 36;
 
-    // Miniature glowing cyan vector ship rotating on the CRT beneath the glass
     ctx.save();
     ctx.translate(scx - 3, scy + 2);
-    ctx.rotate(frame * 0.015);
+    ctx.rotate(t60 * 0.015);
     ctx.strokeStyle = '#5ee8ff';
     ctx.lineWidth = 0.9 * su;
-    ctx.beginPath();
-    ctx.moveTo(3.4, 0);
-    ctx.lineTo(-2.4, -2.1);
-    ctx.lineTo(-1.3, 0);
-    ctx.lineTo(-2.4, 2.1);
-    ctx.closePath();
+    tracePoly(ctx, [[3.4, 0], [-2.4, -2.1], [-1.3, 0], [-2.4, 2.1]]);
     ctx.stroke();
     ctx.restore();
 
-    // Three tiny pale-yellow vector asteroids on the miniature CRT
     ctx.strokeStyle = '#f2f0be';
     ctx.lineWidth = 0.8 * su;
     for (const poly of MINI_ROCKS) {
-      ctx.beginPath();
-      poly.forEach(([rx, ry], i) => {
-        if (i === 0) ctx.moveTo(scx + rx, scy + ry);
-        else ctx.lineTo(scx + rx, scy + ry);
-      });
-      ctx.closePath();
+      tracePoly(ctx, poly, scx, scy);
       ctx.stroke();
     }
 
-    // Glossy translucent smoked-glass tabletop laid cleanly OVER the Asteroids cabinet & screen
     ctx.save();
     roundedRectPath(ctx, ax, ay, aw, ah, 8);
     ctx.clip();
-
-    // Subtle cool smoked-glass sheet tint
-    const glassTint = ctx.createLinearGradient(ax, ay, ax + aw, ay + ah);
-    glassTint.addColorStop(0, 'rgba(188, 224, 232, 0.14)');
-    glassTint.addColorStop(0.45, 'rgba(140, 175, 186, 0.05)');
-    glassTint.addColorStop(1, 'rgba(175, 212, 222, 0.11)');
-    ctx.fillStyle = glassTint;
-    ctx.fillRect(ax, ay, aw, ah);
-
-    // Crisp diagonal specular glass reflections across the cocktail tabletop
+    drawBox(ctx, ax, ay, aw, ah, linGrad(ctx, ax, ay, ax + aw, ay + ah, [
+      [0, 'rgba(188, 224, 232, 0.14)'], [0.45, 'rgba(140, 175, 186, 0.05)'], [1, 'rgba(175, 212, 222, 0.11)']
+    ]));
     ctx.fillStyle = 'rgba(225, 246, 250, 0.13)';
-    ctx.beginPath();
-    ctx.moveTo(ax + 12, ay);
-    ctx.lineTo(ax + 38, ay);
-    ctx.lineTo(ax + 4, ay + ah);
-    ctx.lineTo(ax - 14, ay + ah);
-    ctx.closePath();
+    tracePoly(ctx, [[ax + 12, ay], [ax + 38, ay], [ax + 4, ay + ah], [ax - 14, ay + ah]]);
     ctx.fill();
-
     ctx.fillStyle = 'rgba(225, 246, 250, 0.08)';
-    ctx.beginPath();
-    ctx.moveTo(ax + 48, ay);
-    ctx.lineTo(ax + 58, ay);
-    ctx.lineTo(ax + 24, ay + ah);
-    ctx.lineTo(ax + 14, ay + ah);
-    ctx.closePath();
+    tracePoly(ctx, [[ax + 48, ay], [ax + 58, ay], [ax + 24, ay + ah], [ax + 14, ay + ah]]);
     ctx.fill();
     ctx.restore();
 
-    // Beveled glass-top edge catchlight
     ctx.strokeStyle = 'rgba(210, 236, 242, 0.42)';
     ctx.lineWidth = 1.25 * su;
     roundedRectPath(ctx, ax, ay, aw, ah, 8);
     ctx.stroke();
   }
 
-  // ---- Drawing: Tight Red Outlines, Fun Bold Red Numbers & Typography -----
+  // =========================================================================
+  // 7. HOTSPOT OVERLAYS & HUD TYPOGRAPHY
+  // =========================================================================
 
+  // Japanese newspaper / chirashi double-outlined display numeral (fuchidori / 縁取り)
   function drawFunRedNumber(label, x, y, tilt, isActive, alpha) {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.translate(x, y);
-    const wobble = isActive ? Math.sin(frame * 0.14) * 0.045 : 0;
+    const wobble = isActive ? Math.sin(state.elapsed * 8.4) * 0.045 : 0;
     const scale = isActive ? 1.18 : 1.0;
     ctx.rotate(tilt + wobble);
-    // Slightly condensed tall proportion typical of Japanese newspaper / chirashi display numerals
     ctx.scale(scale * 0.91, scale * 1.05);
 
     ctx.font = '900 34px "Hiragino Kaku Gothic StdN", "Arial Black", Impact, sans-serif';
@@ -2018,46 +1397,37 @@
     ctx.lineJoin = 'round';
     ctx.miterLimit = 2;
 
-    // 1. Hard graphic black offset print shadow behind the sticker cutout
     ctx.strokeStyle = '#0d0c0b';
     ctx.fillStyle = '#0d0c0b';
     ctx.lineWidth = 10.4;
     ctx.strokeText(label, 2.6, 3.0);
     ctx.fillText(label, 2.6, 3.0);
 
-    // 2. Crisp outer newsprint-white border outlining the black keyline (fuchidori / 縁取り)
     ctx.strokeStyle = isActive ? '#ffffff' : '#f4efe4';
     ctx.lineWidth = 10.2;
     ctx.strokeText(label, 0, 0);
 
-    // 3. Thick solid sumi-black ink outline around the red numeral
     ctx.strokeStyle = '#141110';
     ctx.lineWidth = 5.4;
     ctx.strokeText(label, 0, 0);
 
-    // 4. Punchy vermilion Japanese newspaper-ad red ink fill
     ctx.fillStyle = isActive ? '#ff3a2e' : '#e4281f';
     ctx.fillText(label, 0, 0);
-
     ctx.restore();
   }
 
-  function drawHotspotsAndLabels(su) {
-    if (revealAlpha <= 0.005) return;
+  function drawHotspots(su) {
+    if (state.revealAlpha <= 0.005) return;
     const active = activeHotspot();
 
-    // Draw all 4 tight red outlines first, then layer the bold red numbers cleanly on top
     for (const h of HOTSPOTS) {
-      const isActive = active && active.id === h.id;
+      const isActive = Boolean(active && active.id === h.id);
       ctx.save();
-      ctx.globalAlpha = revealAlpha;
+      ctx.globalAlpha = state.revealAlpha;
       h.traceOutline(ctx);
       ctx.fillStyle = isActive ? 'rgba(232, 56, 50, 0.16)' : 'rgba(232, 56, 50, 0.06)';
       ctx.fill();
-      if (isActive) {
-        ctx.shadowColor = 'rgba(255, 62, 54, 0.72)';
-        ctx.shadowBlur = 10;
-      }
+      if (isActive) { ctx.shadowColor = 'rgba(255, 62, 54, 0.72)'; ctx.shadowBlur = 10; }
       ctx.strokeStyle = isActive ? '#ff4a42' : 'rgba(232, 56, 50, 0.88)';
       ctx.lineWidth = (isActive ? 2.6 : 1.7) * su;
       ctx.stroke();
@@ -2065,110 +1435,127 @@
     }
 
     for (const h of HOTSPOTS) {
-      const isActive = Boolean(active && active.id === h.id);
-      drawFunRedNumber(h.key, h.badge.x, h.badge.y, h.badge.tilt, isActive, revealAlpha);
+      drawFunRedNumber(h.key, h.badge.x, h.badge.y, h.badge.tilt, Boolean(active && active.id === h.id), state.revealAlpha);
     }
   }
 
   function drawTitleAndFooter() {
+    const { viewW, viewH, worldScale, worldOffsetY } = state;
     ctx.save();
-    ctx.fillStyle = TITLE_WHITE;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    // Anchored closely above the top of the room (y=142) to mirror the footer spacing below
-    const titleY = Math.max(24, worldOffsetY + 108 * worldScale);
-    const titlePx = Math.max(22, Math.round(30 * worldScale));
-    ctx.font = `${titlePx}px ${MONO_FONT}`;
-    ctx.fillText('GUYS WITHOUT DATES CLUB', viewW / 2, titleY);
+    ctx.fillStyle = TITLE_WHITE;
+    ctx.font = `${Math.max(22, Math.round(30 * worldScale))}px ${MONO_FONT}`;
+    ctx.fillText('GUYS WITHOUT DATES CLUB', viewW / 2, Math.max(24, worldOffsetY + 108 * worldScale));
 
-    // Inviting bottom instructions anchored cleanly below the bottom basement wall (y=574)
-    const footerLine1Y = Math.min(viewH - 30, worldOffsetY + 598 * worldScale);
-    const footerLine2Y = Math.min(viewH - 13, worldOffsetY + 617 * worldScale);
-    const footerPx1 = Math.max(12, Math.round(12.5 * worldScale));
-    const footerPx2 = Math.max(10, Math.round(10.2 * worldScale));
     ctx.fillStyle = 'rgba(236, 230, 218, 0.88)';
-    ctx.font = `${footerPx1}px ${MONO_FONT}`;
-    ctx.fillText('FOUR WAYS TO SPEND TIME IN THE BASEMENT', viewW / 2, footerLine1Y);
+    ctx.font = `${Math.max(12, Math.round(12.5 * worldScale))}px ${MONO_FONT}`;
+    ctx.fillText('FOUR WAYS TO SPEND TIME IN THE BASEMENT', viewW / 2, Math.min(viewH - 30, worldOffsetY + 598 * worldScale));
+
     ctx.fillStyle = 'rgba(232, 226, 214, 0.58)';
-    ctx.font = `${footerPx2}px ${MONO_FONT}`;
-    ctx.fillText('CLICK OR PRESS 1–4', viewW / 2, footerLine2Y);
+    ctx.font = `${Math.max(10, Math.round(10.2 * worldScale))}px ${MONO_FONT}`;
+    ctx.fillText('CLICK OR PRESS 1–4', viewW / 2, Math.min(viewH - 13, worldOffsetY + 617 * worldScale));
     ctx.restore();
   }
 
-  // ---- Main Render Loop ---------------------------------------------------
+  // =========================================================================
+  // 8. INTERACTION, ANIMATION LOOP & BOOT
+  // =========================================================================
 
-  function draw() {
-    ensureRoomCache();
-    ctx.drawImage(roomCanvas, 0, 0, viewW, viewH);
-
-    const su = 1 / worldScale;
-    ctx.save();
-    ctx.translate(worldOffsetX, worldOffsetY);
-    ctx.scale(worldScale, worldScale);
-
-    drawLiveDetails(su);
-    drawHotspotsAndLabels(su);
-
-    ctx.restore();
-    drawTitleAndFooter();
+  function activeHotspot() {
+    if (state.hoveredId) return HOTSPOTS.find((h) => h.id === state.hoveredId) || null;
+    return state.selectedIdx >= 0 ? (HOTSPOTS[state.selectedIdx] || null) : null;
   }
-
-  function tick() {
-    frame += 1;
-    // Smoothly reveal all 4 hotspots whenever the pointer is anywhere inside the room (or keyboard-selected)
-    const targetReveal = (pointerInRoom || hoveredId !== null || selectedIdx >= 0) ? 1 : 0;
-    revealAlpha += (targetReveal - revealAlpha) * 0.22;
-    if (Math.abs(targetReveal - revealAlpha) < 0.005) revealAlpha = targetReveal;
-    draw();
-    requestAnimationFrame(tick);
-  }
-
-  // ---- Pointer & Keyboard Interactions ------------------------------------
 
   function isPointInRoom(pt) {
-    // Matches the outer basement room footprint (main room + top doorway nook + TV nook)
-    if (pt.x >= 216 && pt.x <= 984 && pt.y >= 202 && pt.y <= 574) return true;
-    if (pt.x >= 310 && pt.x <= 444 && pt.y >= 142 && pt.y <= 202) return true;
-    if (pt.x >= 494 && pt.x <= 734 && pt.y >= 142 && pt.y <= 202) return true;
-    return false;
+    return (pt.x >= 216 && pt.x <= 984 && pt.y >= 202 && pt.y <= 574) ||
+           (pt.x >= 310 && pt.x <= 444 && pt.y >= 142 && pt.y <= 202) ||
+           (pt.x >= 494 && pt.x <= 734 && pt.y >= 142 && pt.y <= 202);
   }
 
   function findHotspotAt(pt) {
-    // First check bold red number badges (so clicking directly on 1–4 always works when revealed)
-    if (revealAlpha > 0.15) {
+    if (state.revealAlpha > 0.15) {
       for (const h of HOTSPOTS) {
-        const dx = pt.x - h.badge.x;
-        const dy = pt.y - h.badge.y;
+        const dx = pt.x - h.badge.x, dy = pt.y - h.badge.y;
         if (dx * dx + dy * dy <= 17 * 17) return h;
       }
     }
     for (const h of HOTSPOTS) {
       const b = h.box;
-      if (pt.x >= b.x - 2 && pt.x <= b.x + b.w + 2 && pt.y >= b.y - 2 && pt.y <= b.y + b.h + 2) {
-        return h;
-      }
+      if (pt.x >= b.x - 2 && pt.x <= b.x + b.w + 2 && pt.y >= b.y - 2 && pt.y <= b.y + b.h + 2) return h;
     }
     return null;
   }
 
-  canvas.addEventListener('pointerdown', () => {
-    canvas.focus({ preventScroll: true });
+  function draw() {
+    ensureRoomCache();
+    ctx.drawImage(roomCanvas, 0, 0, state.viewW, state.viewH);
+
+    const su = 1 / state.worldScale;
+    ctx.save();
+    ctx.translate(state.worldOffsetX, state.worldOffsetY);
+    ctx.scale(state.worldScale, state.worldScale);
+    drawLiveDetails(su);
+    drawHotspots(su);
+    ctx.restore();
+
+    drawTitleAndFooter();
+  }
+
+  function tick(now) {
+    state.loopRaf = 0;
+    if (document.hidden) return;
+
+    const dt = state.lastTime ? Math.min((now - state.lastTime) / 1000, 0.05) : 1 / 60;
+    state.lastTime = now;
+    state.elapsed += dt;
+
+    const target = (state.pointerInRoom || state.hoveredId !== null || state.selectedIdx >= 0) ? 1 : 0;
+    state.revealAlpha += (target - state.revealAlpha) * (1 - Math.exp(-15 * dt));
+    if (Math.abs(target - state.revealAlpha) < 0.005) state.revealAlpha = target;
+
+    draw();
+    state.loopRaf = requestAnimationFrame(tick);
+  }
+
+  function startLoop() {
+    if (!state.loopRaf && !document.hidden) {
+      state.lastTime = 0;
+      state.loopRaf = requestAnimationFrame(tick);
+    }
+  }
+
+  // ---- Event Listeners ----
+
+  window.addEventListener('resize', () => {
+    if (state.resizeRaf) return;
+    state.resizeRaf = requestAnimationFrame(() => { state.resizeRaf = 0; resize(); draw(); });
   });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      if (state.loopRaf) { cancelAnimationFrame(state.loopRaf); state.loopRaf = 0; }
+    } else {
+      startLoop();
+    }
+  });
+
+  canvas.addEventListener('pointerdown', () => canvas.focus({ preventScroll: true }));
 
   canvas.addEventListener('mousemove', (e) => {
     const pt = screenToWorld(e.clientX, e.clientY);
-    pointerInRoom = isPointInRoom(pt);
+    state.pointerInRoom = isPointInRoom(pt);
     const hit = findHotspotAt(pt);
-    hoveredId = hit ? hit.id : null;
-    selectedIdx = hit ? HOTSPOTS.indexOf(hit) : -1;
+    state.hoveredId = hit ? hit.id : null;
+    state.selectedIdx = hit ? HOTSPOTS.indexOf(hit) : -1;
     canvas.style.cursor = hit ? 'pointer' : 'default';
   });
 
   canvas.addEventListener('mouseleave', () => {
-    pointerInRoom = false;
-    hoveredId = null;
-    selectedIdx = -1;
+    state.pointerInRoom = false;
+    state.hoveredId = null;
+    state.selectedIdx = -1;
     canvas.style.cursor = 'default';
   });
 
@@ -2185,34 +1572,28 @@
 
   window.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
-    const navKeys = ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', ' ', 'Tab', 'Backspace'];
-    if (e.key.length === 1 || navKeys.includes(e.key)) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
+    if (e.key.length === 1 || NAV_KEYS.has(e.key)) { e.preventDefault(); e.stopPropagation(); }
     const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
 
     if (key >= '1' && key <= String(HOTSPOTS.length)) {
       window.location.href = HOTSPOTS[Number(key) - 1].href;
     } else if (key === 'ArrowRight' || key === 'd' || key === 'Tab') {
-      hoveredId = null;
-      selectedIdx = (selectedIdx + 1) % HOTSPOTS.length;
+      state.hoveredId = null;
+      state.selectedIdx = (state.selectedIdx + 1) % HOTSPOTS.length;
     } else if (key === 'ArrowLeft' || key === 'a') {
-      hoveredId = null;
-      selectedIdx = (selectedIdx - 1 + HOTSPOTS.length) % HOTSPOTS.length;
+      state.hoveredId = null;
+      state.selectedIdx = (state.selectedIdx - 1 + HOTSPOTS.length) % HOTSPOTS.length;
     } else if (key === 'Enter' || key === ' ') {
       const target = activeHotspot();
-      if (target) {
-        window.location.href = target.href;
-      }
+      if (target) window.location.href = target.href;
     }
   }, { capture: true });
 
-  // ---- Boot ---------------------------------------------------------------
+  // ---- Boot ----
 
   resize();
   canvas.focus({ preventScroll: true });
-  requestAnimationFrame(tick);
+  startLoop();
 })();
 </script>
 </body>
