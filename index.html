@@ -102,6 +102,12 @@
 
   const NAV_KEYS = new Set(['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', ' ', 'Tab', 'Backspace']);
   const RETURN_FLAG = 'gwdc_returning';
+  // Holiday gift-wrap landing screen stays active through Jan 14 and retires automatically on Jan 15, 2027
+  const GIFT_UNTIL = new Date(2027, 0, 15, 0, 0, 0);
+  const GIFT_BOX = { cx: 600, cy: 320, w: 720, h: 486 };
+  const GIFT_TEAR_DURATION = 1.82;
+  const GIFT_TEAR_SLOW = 1.32; // 10% + 20% slower overall tear pace
+  const GIFT_SEAM_ANGLE = 0.27; // diagonal rip tilt (~15.5 deg)
 
   // Staged intro timelines (seconds): dramatic opening reveal on entry vs. snappy fade returning from a game
   const INTRO = {
@@ -173,6 +179,8 @@
   const ctx = canvas.getContext('2d');
   const roomCanvas = document.createElement('canvas');
   const rctx = roomCanvas.getContext('2d');
+  const giftCanvas = document.createElement('canvas');
+  const gctx = giftCanvas.getContext('2d');
   const SUPPORTS_CTX_FILTER = typeof rctx.filter === 'string';
 
   const state = {
@@ -183,17 +191,32 @@
     worldOffsetX: 0,
     worldOffsetY: 0,
     roomDirty: true,
+    giftDirty: true,
     resizeRaf: 0,
     loopRaf: 0,
     lastTime: 0,
     elapsed: 0,
     introElapsed: 0,
     introMode: 'full',
+    giftPhase: 'done', // 'wrapped' | 'tearing' | 'done'
+    giftHover: false,
+    giftTearElapsed: 0,
+    giftScraps: [],
     hoveredId: null,
     selectedIdx: -1,
     pointerInRoom: false,
     revealAlpha: 0
   };
+
+  function shouldShowGift(isReturning) {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('gift') === '1') return true;
+      if (params.get('gift') === '0') return false;
+    } catch { /* ignore invalid search strings */ }
+    if (isReturning) return false;
+    return Date.now() < GIFT_UNTIL.getTime();
+  }
 
   function consumeReturnFlag() {
     try {
@@ -234,6 +257,7 @@
     canvas.style.height = `${state.viewH}px`;
     ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
     state.roomDirty = true;
+    state.giftDirty = true;
   }
 
   // =========================================================================
@@ -1530,6 +1554,730 @@
   }
 
   // =========================================================================
+  // 7B. HOLIDAY GIFT-WRAP STAGE (ACTIVE UNTIL JAN 15, 2027)
+  // =========================================================================
+
+  // Deterministic jagged tear-edge tooth profile along the length of the paper rip
+  const GIFT_JAG = [0, 8, -5, 11, -7, 9, -6, 12, -5, 8, -8, 10, -4, 9, -7, 11, -6, 8, -5, 10, -7, 9, -5, 8, -6, 9, -4, 6, 0];
+
+  // ---- Shared Holiday Audio: Musical Christmas Sleigh Bells + Paper Tear ----
+
+  // Full 16-bar "Jingle Bells" chorus in warm C major: [melodyHz, harmonyHz, beats, bellShake]
+  const JINGLE_SCORE = [
+    [659.25, 261.63, 1.0, 0.7], [659.25, 0, 1.0, 0.5], [659.25, 392.00, 2.0, 0.9],
+    [659.25, 261.63, 1.0, 0.7], [659.25, 0, 1.0, 0.5], [659.25, 392.00, 2.0, 0.9],
+    [659.25, 261.63, 1.0, 0.8], [783.99, 0, 1.0, 0.6], [523.25, 329.63, 1.5, 0.85], [587.33, 0, 0.5, 0.4],
+    [659.25, 261.63, 4.0, 1.0],
+    [698.46, 349.23, 1.0, 0.75], [698.46, 0, 1.0, 0.55], [698.46, 440.00, 1.5, 0.85], [698.46, 0, 0.5, 0.4],
+    [698.46, 261.63, 1.0, 0.75], [659.25, 0, 1.0, 0.55], [659.25, 392.00, 1.0, 0.75], [659.25, 0, 0.5, 0.4], [659.25, 0, 0.5, 0.4],
+    [659.25, 293.66, 1.0, 0.75], [587.33, 0, 1.0, 0.55], [587.33, 392.00, 1.0, 0.75], [659.25, 0, 1.0, 0.55],
+    [587.33, 392.00, 2.0, 0.85], [783.99, 392.00, 2.0, 0.95],
+    [659.25, 261.63, 1.0, 0.7], [659.25, 0, 1.0, 0.5], [659.25, 392.00, 2.0, 0.9],
+    [659.25, 261.63, 1.0, 0.7], [659.25, 0, 1.0, 0.5], [659.25, 392.00, 2.0, 0.9],
+    [659.25, 261.63, 1.0, 0.8], [783.99, 0, 1.0, 0.6], [523.25, 329.63, 1.5, 0.85], [587.33, 0, 0.5, 0.4],
+    [659.25, 261.63, 4.0, 1.0],
+    [698.46, 349.23, 1.0, 0.75], [698.46, 0, 1.0, 0.55], [698.46, 440.00, 1.5, 0.85], [698.46, 0, 0.5, 0.4],
+    [698.46, 261.63, 1.0, 0.75], [659.25, 0, 1.0, 0.55], [659.25, 392.00, 1.0, 0.75], [659.25, 0, 0.5, 0.4], [659.25, 0, 0.5, 0.4],
+    [783.99, 392.00, 1.0, 0.85], [783.99, 0, 1.0, 0.6], [698.46, 293.66, 1.0, 0.75], [587.33, 392.00, 1.0, 0.65],
+    [523.25, 261.63, 4.0, 1.0]
+  ];
+  const JINGLE_BEAT_MS = 460; // cozy ~130 BPM holiday music-box tempo
+  const bells = { ac: null, master: null, noiseBuf: null, timer: 0, step: 0, fading: false };
+
+  function ensureGiftAudio() {
+    try {
+      if (!bells.ac) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        bells.ac = new AC();
+        bells.master = bells.ac.createGain();
+        bells.master.gain.setValueAtTime(0.09, bells.ac.currentTime);
+        bells.master.connect(bells.ac.destination);
+
+        // Pre-bake a short noise buffer for soft brushed sleigh-bell shimmer
+        const len = Math.floor(bells.ac.sampleRate * 0.14);
+        bells.noiseBuf = bells.ac.createBuffer(1, len, bells.ac.sampleRate);
+        const d = bells.noiseBuf.getChannelData(0);
+        for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+      }
+      if (bells.ac.state === 'suspended') bells.ac.resume().catch(() => {});
+      return bells.ac;
+    } catch {
+      return null;
+    }
+  }
+
+  function playMusicalBell(freq, when, durSec, vel) {
+    const ac = bells.ac;
+    if (!ac || !bells.master || ac.state !== 'running') return;
+    // Warm celesta / sleigh-bell chime: fundamental + octave overtone + delicate crystalline top partial
+    const partials = [
+      [1, 0.68, Math.max(0.45, durSec * 1.45)],
+      [2, 0.24, Math.max(0.24, durSec * 0.75)],
+      [3, 0.08, 0.18]
+    ];
+    for (const [mult, amp, decay] of partials) {
+      const osc = ac.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq * mult, when);
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.0001, when);
+      g.gain.linearRampToValueAtTime(vel * amp, when + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, when + decay);
+      osc.connect(g);
+      g.connect(bells.master);
+      osc.start(when);
+      osc.stop(when + decay + 0.02);
+    }
+  }
+
+  function triggerSleighShimmer(when, strength) {
+    const ac = bells.ac;
+    if (!ac || !bells.master || !bells.noiseBuf || ac.state !== 'running') return;
+    const ns = ac.createBufferSource();
+    ns.buffer = bells.noiseBuf;
+    const bp = ac.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(8400 + Math.random() * 1200, when);
+    bp.Q.value = 2.6;
+    const ng = ac.createGain();
+    ng.gain.setValueAtTime(0.0001, when);
+    ng.gain.linearRampToValueAtTime(0.14 * strength, when + 0.014);
+    ng.gain.exponentialRampToValueAtTime(0.0001, when + 0.10);
+    ns.connect(bp);
+    bp.connect(ng);
+    ng.connect(bells.master);
+    ns.start(when);
+    ns.stop(when + 0.11);
+  }
+
+  function startSleighBells() {
+    if (bells.fading || state.giftPhase === 'done') return;
+    const ac = ensureGiftAudio();
+    if (!ac || bells.timer) return;
+
+    const scheduleNext = () => {
+      if (bells.fading || document.hidden) { bells.timer = 0; return; }
+      const [mel, harm, beats, shake] = JINGLE_SCORE[bells.step % JINGLE_SCORE.length];
+      if (bells.ac && bells.ac.state === 'running') {
+        bells.step += 1;
+        const now = bells.ac.currentTime + 0.015;
+        const durSec = (beats * JINGLE_BEAT_MS) / 1000;
+        playMusicalBell(mel, now, durSec, 0.34);
+        if (harm) playMusicalBell(harm, now, durSec * 1.1, 0.16);
+        triggerSleighShimmer(now, shake);
+        bells.timer = setTimeout(scheduleNext, beats * JINGLE_BEAT_MS);
+      } else {
+        // Wait gently until browser unlocks AudioContext, then start cleanly on bar 1
+        bells.timer = setTimeout(scheduleNext, 180);
+      }
+    };
+
+    scheduleNext();
+  }
+
+  function fadeOutSleighBells(fadeSec = 2.6) {
+    if (bells.fading) return;
+    bells.fading = true;
+    if (bells.timer) { clearTimeout(bells.timer); bells.timer = 0; }
+    if (!bells.ac || !bells.master) return;
+    try {
+      const now = bells.ac.currentTime;
+      if (bells.ac.state === 'running') {
+        playMusicalBell(1046.5, now + 0.02, 1.4, 0.22);
+        triggerSleighShimmer(now + 0.02, 0.55);
+      }
+      bells.master.gain.cancelScheduledValues(now);
+      bells.master.gain.setValueAtTime(Math.max(0.001, bells.master.gain.value), now);
+      bells.master.gain.exponentialRampToValueAtTime(0.0001, now + fadeSec);
+      const closing = bells.ac;
+      bells.ac = null;
+      bells.master = null;
+      setTimeout(() => { closing.close().catch(() => {}); }, Math.round((fadeSec + 0.25) * 1000));
+    } catch { /* ignore */ }
+  }
+
+  // Synthesized sustained, ragged paper-tearing sound (dry fibrous rip + soft paper crinkle, no hard snap)
+  function playPaperTearSound() {
+    try {
+      const ac = ensureGiftAudio();
+      if (!ac) return;
+      const sr = ac.sampleRate;
+      const dur = 1.28;
+      const len = Math.floor(sr * dur);
+
+      // Build irregular microscopic fiber-snag grains for authentic serrated paper ripping
+      const ripBuf = ac.createBuffer(1, len, sr);
+      const ripData = ripBuf.getChannelData(0);
+      const crinkleBuf = ac.createBuffer(1, len, sr);
+      const crinkleData = crinkleBuf.getChannelData(0);
+
+      let grainAmp = 0.5;
+      let grainCount = 0;
+      let grainLen = Math.floor(sr * 0.018);
+      let prevN = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / len;
+        // Soft start (no snap) -> sustained ragged rip with slight mid-seam snag -> long eased taper
+        const attack = Math.min(1, t / 0.08);
+        const release = t > 0.65 ? Math.pow(Math.max(0, 1 - (t - 0.65) / 0.35), 1.8) : 1;
+        const midSnag = 1 - 0.42 * Math.exp(-Math.pow((t - 0.39) / 0.045, 2));
+
+        // Irregular ragged paper-fiber pull bursts (12-36ms each)
+        if (++grainCount >= grainLen) {
+          grainCount = 0;
+          grainLen = Math.floor(sr * (0.012 + Math.random() * 0.024));
+          grainAmp = 0.35 + Math.random() * 0.65;
+        }
+        const grainShape = 0.55 + 0.45 * Math.sin((grainCount / grainLen) * Math.PI);
+
+        // Dry white noise differentiated slightly for crisp high-frequency papery tear grit
+        const w = Math.random() * 2 - 1;
+        const dry = w - prevN * 0.55;
+        prevN = w;
+
+        const env = attack * release * midSnag;
+        ripData[i] = dry * env * grainAmp * grainShape;
+        crinkleData[i] = w * env * (0.5 + 0.5 * Math.sin(t * 28 + Math.sin(t * 9)));
+      }
+
+      const now = ac.currentTime;
+
+      // Layer 1: Dry high-frequency fibrous tearing hiss/shred
+      const ripSrc = ac.createBufferSource();
+      ripSrc.buffer = ripBuf;
+      const hp = ac.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(1250, now);
+      const bp = ac.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2400, now);
+      bp.frequency.linearRampToValueAtTime(3400, now + 0.44);
+      bp.frequency.linearRampToValueAtTime(2700, now + 0.54);
+      bp.frequency.linearRampToValueAtTime(3900, now + dur);
+      bp.Q.value = 0.95;
+      const ripGain = ac.createGain();
+      ripGain.gain.setValueAtTime(0.001, now);
+      ripGain.gain.linearRampToValueAtTime(0.22, now + 0.08);
+      ripGain.gain.setValueAtTime(0.20, now + 0.78);
+      ripGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      ripSrc.connect(hp);
+      hp.connect(bp);
+      bp.connect(ripGain);
+      ripGain.connect(ac.destination);
+
+      // Layer 2: Soft low-mid paper bend & rustle underneath the tear
+      const crinkleSrc = ac.createBufferSource();
+      crinkleSrc.buffer = crinkleBuf;
+      const crinkleBp = ac.createBiquadFilter();
+      crinkleBp.type = 'bandpass';
+      crinkleBp.frequency.setValueAtTime(760, now);
+      crinkleBp.frequency.linearRampToValueAtTime(1120, now + dur);
+      crinkleBp.Q.value = 1.6;
+      const crinkleGain = ac.createGain();
+      crinkleGain.gain.setValueAtTime(0.001, now);
+      crinkleGain.gain.linearRampToValueAtTime(0.09, now + 0.10);
+      crinkleGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      crinkleSrc.connect(crinkleBp);
+      crinkleBp.connect(crinkleGain);
+      crinkleGain.connect(ac.destination);
+
+      ripSrc.start(now);
+      crinkleSrc.start(now);
+    } catch { /* ignore if browser blocks audio */ }
+  }
+
+  function ensureGiftCache() {
+    if (!state.giftDirty) return;
+    state.giftDirty = false;
+
+    const { viewW, viewH, dpr, worldScale, worldOffsetX, worldOffsetY } = state;
+    giftCanvas.width = Math.max(1, Math.round(viewW * dpr));
+    giftCanvas.height = Math.max(1, Math.round(viewH * dpr));
+    gctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    gctx.clearRect(0, 0, viewW, viewH);
+
+    const su = 1 / worldScale;
+    const { cx, cy, w, h } = GIFT_BOX;
+    const x = cx - w / 2, y = cy - h / 2;
+    const rng = makeRng(1225);
+
+    gctx.save();
+    gctx.translate(worldOffsetX, worldOffsetY);
+    gctx.scale(worldScale, worldScale);
+
+    // Soft grounded outer cast shadow melting into the black abyss
+    drawSoftBlotch(gctx, cx + 10, cy + 18, w * 0.56, h * 0.56, 0, 12, 10, 8, 0.72);
+    drawBox(gctx, x + 9, y + 12, w, h, 'rgba(4, 3, 2, 0.78)');
+
+    // Base wrapped parcel box
+    gctx.save();
+    roundedRectPath(gctx, x, y, w, h, 8);
+    gctx.clip();
+
+    // Vintage 80s/90s muted dark-pine tartan plaid wrapping paper
+    drawBox(gctx, x, y, w, h, linGrad(gctx, x, y, x + w, y + h, [
+      [0, '#234436'], [0.48, '#1a3529'], [1, '#10221a']
+    ]));
+
+    // Woven tartan plaid bands (muted cranberry + deep forest + antique gold hairlines)
+    const step = 56;
+    for (let px = x - 16; px < x + w + step; px += step) {
+      drawBox(gctx, px, y, 18, h, 'rgba(116, 36, 32, 0.44)');
+      drawBox(gctx, px + 24, y, 11, h, 'rgba(10, 22, 16, 0.42)');
+      drawBox(gctx, px + 8, y, 1.6, h, 'rgba(186, 156, 82, 0.36)');
+    }
+    for (let py = y - 14; py < y + h + step; py += step) {
+      drawBox(gctx, x, py, w, 18, 'rgba(116, 36, 32, 0.38)');
+      drawBox(gctx, x, py + 24, w, 11, 'rgba(10, 22, 16, 0.36)');
+      drawBox(gctx, x, py + 8, w, 1.6, 'rgba(186, 156, 82, 0.34)');
+    }
+
+    // Subtle diagonal paper-grain texture & hand-folded wrapping paper overlap seam
+    for (let i = 0; i < 280; i++) {
+      const gx = x + rng() * w, gy = y + rng() * h;
+      gctx.fillStyle = rng() > 0.5
+        ? `rgba(224, 214, 192, ${(0.03 + rng() * 0.04).toFixed(3)})`
+        : `rgba(8, 12, 10, ${(0.06 + rng() * 0.06).toFixed(3)})`;
+      gctx.fillRect(gx, gy, 1.8 + rng() * 3.5, 1.2 + rng() * 1.8);
+    }
+
+    // Faint wrapping-paper fold overlap crease & matte scotch tape strips
+    gctx.strokeStyle = 'rgba(8, 12, 10, 0.34)';
+    gctx.lineWidth = 1.2 * su;
+    gctx.beginPath();
+    gctx.moveTo(x, cy + 84); gctx.lineTo(x + w, cy + 84);
+    gctx.stroke();
+    gctx.fillStyle = 'rgba(226, 218, 196, 0.14)';
+    gctx.fillRect(x + 112, cy + 76, 36, 16);
+    gctx.fillRect(x + w - 160, cy + 76, 36, 16);
+
+    // Overhead dim room lighting falloff & dark edge vignette across the box
+    drawBox(gctx, x, y, w, h, radGrad(gctx, cx - 50, cy - 42, 40, cx, cy, w * 0.62, [
+      [0, 'rgba(235, 220, 186, 0.11)'], [0.6, 'rgba(0, 0, 0, 0.04)'], [1, 'rgba(0, 0, 0, 0.42)']
+    ]));
+
+    // ---- Crossing Muted Crimson Satin Ribbons (off-center hand-wrapped look) ----
+    const rx = cx - 88, ry = cy - 36, rw = 48;
+
+    drawBox(gctx, rx - rw / 2 + 4, y, rw + 3, h, 'rgba(6, 4, 3, 0.48)');
+    drawBox(gctx, x, ry - rw / 2 + 5, w, rw + 3, 'rgba(6, 4, 3, 0.48)');
+
+    drawBox(gctx, rx - rw / 2, y, rw, h, linGrad(gctx, rx - rw / 2, 0, rx + rw / 2, 0, [
+      [0, '#4f1512'], [0.22, '#7d2420'], [0.5, '#922e28'], [0.78, '#731f1b'], [1, '#461210']
+    ]));
+    drawBox(gctx, x, ry - rw / 2, w, rw, linGrad(gctx, 0, ry - rw / 2, 0, ry + rw / 2, [
+      [0, '#4f1512'], [0.22, '#7d2420'], [0.5, '#922e28'], [0.78, '#731f1b'], [1, '#461210']
+    ]));
+
+    // Delicate antique-gold woven ribbon edge piping
+    gctx.strokeStyle = 'rgba(202, 174, 102, 0.42)';
+    gctx.lineWidth = 1.1 * su;
+    gctx.beginPath();
+    gctx.moveTo(rx - rw / 2 + 4, y); gctx.lineTo(rx - rw / 2 + 4, y + h);
+    gctx.moveTo(rx + rw / 2 - 4, y); gctx.lineTo(rx + rw / 2 - 4, y + h);
+    gctx.moveTo(x, ry - rw / 2 + 4); gctx.lineTo(x + w, ry - rw / 2 + 4);
+    gctx.moveTo(x, ry + rw / 2 - 4); gctx.lineTo(x + w, ry + rw / 2 - 4);
+    gctx.stroke();
+
+    // ---- Vintage Parcel Warning Sticker (lower-right of package) ----
+    {
+      const wx = cx + 164, wy = cy + 138, ww = 298, wh = 114;
+      gctx.save();
+      gctx.translate(wx, wy);
+      gctx.rotate(0.032);
+
+      drawBox(gctx, -ww / 2 + 3.5, -wh / 2 + 4.5, ww, wh, 'rgba(6, 4, 2, 0.52)');
+      drawBox(gctx, -ww / 2, -wh / 2, ww, wh, linGrad(gctx, -ww / 2, -wh / 2, ww / 2, wh / 2, [
+        [0, '#cca44e'], [0.55, '#bd933f'], [1, '#a67d30']
+      ]), '#261d12', 1.8 * su);
+
+      drawBox(gctx, -ww / 2 + 5, -wh / 2 + 5, ww - 10, wh - 10, null, 'rgba(34, 24, 14, 0.65)', 1.0 * su);
+      drawBox(gctx, -ww / 2 + 5, -wh / 2 + 5, ww - 10, 29, '#231b12');
+
+      gctx.textAlign = 'center';
+      gctx.textBaseline = 'middle';
+      gctx.fillStyle = '#d9b25c';
+      gctx.font = `bold 14.5px ${MONO_FONT}`;
+      gctx.fillText('▲  HANDLING WARNING  ▲', 0, -wh / 2 + 20);
+
+      gctx.fillStyle = '#1c150e';
+      gctx.font = `bold 14.2px ${MONO_FONT}`;
+      gctx.fillText('FOR BEST EXPERIENCE', 0, 2);
+      gctx.font = `bold 15.6px ${MONO_FONT}`;
+      gctx.fillText('UNWRAP ON A PC OR COMPUTER', 0, 24);
+      gctx.fillStyle = 'rgba(28, 21, 14, 0.72)';
+      gctx.font = `bold 11.2px ${MONO_FONT}`;
+      gctx.fillText('(KEYBOARD CONTROLS)', 0, 43);
+      gctx.restore();
+    }
+
+    // ---- Handwritten Kraft Gift Tag Attached to the Bow by Twine ----
+    {
+      const tx = cx + 126, ty = cy - 118, tw = 236, th = 102;
+      gctx.strokeStyle = 'rgba(186, 168, 134, 0.72)';
+      gctx.lineWidth = 1.8 * su;
+      gctx.beginPath();
+      gctx.moveTo(rx + 12, ry - 6);
+      gctx.quadraticCurveTo(rx + 68, ry - 76, tx - tw / 2 + 18, ty + 8);
+      gctx.stroke();
+
+      gctx.save();
+      gctx.translate(tx, ty);
+      gctx.rotate(-0.10);
+
+      const tagPoly = [
+        [-tw / 2 + 20, -th / 2], [tw / 2, -th / 2], [tw / 2, th / 2],
+        [-tw / 2 + 20, th / 2], [-tw / 2, 16], [-tw / 2, -16]
+      ];
+      gctx.fillStyle = 'rgba(6, 4, 2, 0.54)';
+      tracePoly(gctx, tagPoly, 4, 5);
+      gctx.fill();
+
+      gctx.fillStyle = linGrad(gctx, -tw / 2, -th / 2, tw / 2, th / 2, [
+        [0, '#cfc1a4'], [0.6, '#bfb091'], [1, '#aa9a7a']
+      ]);
+      gctx.strokeStyle = '#4c402e';
+      gctx.lineWidth = 1.3 * su;
+      tracePoly(gctx, tagPoly);
+      gctx.fill();
+      gctx.stroke();
+
+      drawCircle(gctx, -tw / 2 + 19, 0, 7.2, '#7d6b4e', '#4c402e', 1.2 * su);
+      drawCircle(gctx, -tw / 2 + 19, 0, 3.6, '#1a2f25');
+
+      gctx.textAlign = 'center';
+      gctx.textBaseline = 'middle';
+      gctx.fillStyle = 'rgba(42, 34, 26, 0.65)';
+      gctx.font = `italic 13px ${SERIF_FONT}`;
+      gctx.fillText('To:', 10, -26);
+      gctx.fillStyle = '#241c15';
+      gctx.font = `bold 15.8px ${MONO_FONT}`;
+      gctx.fillText('GUYS WITHOUT', 10, -3);
+      gctx.fillText('DATES CLUB', 10, 18);
+      gctx.fillStyle = 'rgba(118, 34, 30, 0.85)';
+      gctx.font = `italic 12.2px ${SERIF_FONT}`;
+      gctx.fillText('— click to unwrap —', 10, 38);
+      gctx.restore();
+    }
+
+    // ---- Top-Down Tied Satin Bow at the Ribbon Intersection ----
+    {
+      gctx.save();
+      gctx.translate(rx, ry);
+
+      for (const [ang, len] of [[0.78, 106], [2.32, 94]]) {
+        gctx.save();
+        gctx.rotate(ang);
+        gctx.fillStyle = 'rgba(6, 4, 3, 0.45)';
+        tracePoly(gctx, [[3, -12], [len + 4, -16], [len - 13, 3], [len + 4, 20], [3, 16]]);
+        gctx.fill();
+        gctx.fillStyle = linGrad(gctx, 0, -14, len, 14, [[0, '#6a1b17'], [0.55, '#8e2b25'], [1, '#581613']]);
+        gctx.strokeStyle = '#3b0e0c';
+        gctx.lineWidth = 1.1 * su;
+        tracePoly(gctx, [[0, -13], [len, -17], [len - 16, 0], [len, 17], [0, 13]]);
+        gctx.fill();
+        gctx.stroke();
+        gctx.restore();
+      }
+
+      const loops = [[-2.42, 78, 35], [-0.72, 82, 37], [2.42, 76, 33], [0.68, 72, 32]];
+      for (const [ang, lx, ly] of loops) {
+        gctx.save();
+        gctx.rotate(ang);
+        gctx.fillStyle = 'rgba(6, 4, 3, 0.48)';
+        gctx.beginPath();
+        gctx.ellipse(lx * 0.56 + 4, 5, lx * 0.52, ly * 0.52, 0, 0, TAU);
+        gctx.fill();
+
+        gctx.fillStyle = linGrad(gctx, 0, -ly / 2, lx, ly / 2, [[0, '#5a1613'], [0.45, '#962f29'], [1, '#681b17']]);
+        gctx.strokeStyle = '#3c0f0d';
+        gctx.lineWidth = 1.2 * su;
+        gctx.beginPath();
+        gctx.moveTo(0, 0);
+        gctx.bezierCurveTo(lx * 0.35, -ly, lx, -ly * 0.72, lx, 0);
+        gctx.bezierCurveTo(lx, ly * 0.72, lx * 0.35, ly, 0, 0);
+        gctx.fill();
+        gctx.stroke();
+
+        gctx.fillStyle = 'rgba(26, 6, 5, 0.55)';
+        gctx.beginPath();
+        gctx.ellipse(lx * 0.52, 0, lx * 0.28, ly * 0.22, 0, 0, TAU);
+        gctx.fill();
+        gctx.restore();
+      }
+
+      drawCircle(gctx, 3, 4, 21.5, 'rgba(6, 4, 3, 0.50)');
+      drawCircle(gctx, 0, 0, 20.5, radGrad(gctx, -4, -4, 3, 0, 0, 21, [
+        [0, '#a63831'], [0.55, '#7e221d'], [1, '#47110e']
+      ]), '#340c0a', 1.3 * su);
+      gctx.restore();
+    }
+
+    gctx.restore();
+
+    // Crisp outer box rim bevel
+    gctx.strokeStyle = 'rgba(182, 168, 138, 0.22)';
+    gctx.lineWidth = 1.5 * su;
+    roundedRectPath(gctx, x, y, w, h, 8);
+    gctx.stroke();
+    gctx.restore();
+  }
+
+  function isPointInGift(pt) {
+    const { cx, cy, w, h } = GIFT_BOX;
+    return pt.x >= cx - w / 2 && pt.x <= cx + w / 2 && pt.y >= cy - h / 2 && pt.y <= cy + h / 2;
+  }
+
+  function startUnwrap() {
+    if (state.giftPhase !== 'wrapped') return;
+    state.giftPhase = 'tearing';
+    state.giftTearElapsed = 0;
+    state.giftHover = false;
+    canvas.style.cursor = 'default';
+    startSleighBells();
+    playPaperTearSound();
+
+    // Spawn torn plaid/ribbon/kraft scraps progressively along the tilted tear line
+    const rng = makeRng(2026);
+    const colors = ['#1e3d2f', '#7c2520', '#e0d6c0', '#b69444', '#162c22'];
+    const sinA = Math.sin(GIFT_SEAM_ANGLE), cosA = Math.cos(GIFT_SEAM_ANGLE);
+    state.giftScraps = [];
+    for (let i = 0; i < 26; i++) {
+      const u = i / 25;
+      const v = (u - 0.5) * (GIFT_BOX.h + 20);
+      const side = i % 2 === 0 ? -1 : 1;
+      state.giftScraps.push({
+        x: GIFT_BOX.cx - sinA * v + (rng() - 0.5) * 14,
+        y: GIFT_BOX.cy + cosA * v + (rng() - 0.5) * 14,
+        vx: side * (60 + rng() * 140),
+        vy: -35 + (rng() - 0.5) * 120,
+        rot: rng() * TAU,
+        vrot: (rng() - 0.5) * 10,
+        size: 5 + rng() * 8,
+        color: colors[i % colors.length],
+        delay: u * 0.44
+      });
+    }
+  }
+
+  function drawCurledGiftTear() {
+    const { viewW, viewH, worldScale, worldOffsetX, worldOffsetY } = state;
+    const cx = worldOffsetX + GIFT_BOX.cx * worldScale;
+    const cy = worldOffsetY + GIFT_BOX.cy * worldScale;
+    const bx = worldOffsetX + (GIFT_BOX.cx - GIFT_BOX.w / 2) * worldScale;
+    const by = worldOffsetY + (GIFT_BOX.cy - GIFT_BOX.h / 2) * worldScale;
+    const bw = GIFT_BOX.w * worldScale;
+    const bh = GIFT_BOX.h * worldScale;
+
+    const t = state.giftTearElapsed / GIFT_TEAR_SLOW;
+    // Top-to-bottom tear wavefront with graceful ease-out deceleration toward the end
+    const ripFront = (t / 0.58) * 1.15;
+    const fadeNorm = t < 0.88 ? 0 : Math.min(1, (t - 0.88) / 0.48);
+    const fadeOut = 1 - easeOutCubic(fadeNorm);
+    if (fadeOut <= 0.005) return;
+
+    const n = GIFT_JAG.length;
+    const halfSpan = (GIFT_BOX.h * 0.62) * worldScale;
+
+    // Build smooth fold-crease & jagged curled-back tip curves for each side in seam-aligned space
+    const buildSide = (side) => {
+      const pts = [];
+      for (let i = 0; i < n; i++) {
+        const u = i / (n - 1);
+        const y = (u * 2 - 1) * halfSpan;
+        const localT = Math.max(0, ripFront - u * 0.78);
+        const peelNorm = Math.min(1, localT / 1.12);
+        // Gentle start with a long, graceful ease-out deceleration as the paper curls off the edges
+        const peelEase = easeOutCubic(Math.pow(peelNorm, 1.25));
+        const peelDist = peelEase * 440 * worldScale;
+        // Cylindrical curl width swells quickly once torn, creating a realistic rolled-back paper tube
+        const openRamp = Math.min(1, localT * 3.4);
+        const curlW = openRamp * (34 + 46 * Math.min(1, peelNorm * 1.25)) * worldScale;
+        const jag = GIFT_JAG[i] * openRamp * worldScale;
+        pts.push({
+          y,
+          open: openRamp,
+          foldX: side * peelDist,
+          tipX: side * (peelDist + curlW) + side * jag
+        });
+      }
+      return pts;
+    };
+
+    const leftPts = buildSide(-1);
+    const rightPts = buildSide(1);
+
+    ctx.save();
+    ctx.globalAlpha = fadeOut;
+
+    // 1. Draw the stationary unpeeled portions of the wrapped present (clipped outside the widening V-rip!)
+    for (const [side, pts] of [[-1, leftPts], [1, rightPts]]) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(GIFT_SEAM_ANGLE);
+      const outerX = side < 0 ? -viewW * 1.6 : viewW * 1.6;
+      ctx.beginPath();
+      ctx.moveTo(outerX, -viewH * 1.4);
+      ctx.lineTo(pts[0].foldX, -viewH * 1.4);
+      for (let i = 0; i < n; i++) ctx.lineTo(pts[i].foldX, pts[i].y);
+      ctx.lineTo(pts[n - 1].foldX, viewH * 1.4);
+      ctx.lineTo(outerX, viewH * 1.4);
+      ctx.closePath();
+      ctx.clip();
+
+      // Undo seam transform and draw the crisp pre-rendered plaid gift underneath
+      ctx.rotate(-GIFT_SEAM_ANGLE);
+      ctx.translate(-cx, -cy);
+      ctx.drawImage(giftCanvas, 0, 0, viewW, viewH);
+      ctx.restore();
+    }
+
+    // 2. Draw the 3D curled-back pale-kraft underside rolls & cast shadows clipped neatly to the box footprint
+    ctx.save();
+    roundedRectPath(ctx, bx - 10 * worldScale, by - 10 * worldScale, bw + 20 * worldScale, bh + 20 * worldScale, 10 * worldScale);
+    ctx.clip();
+
+    ctx.translate(cx, cy);
+    ctx.rotate(GIFT_SEAM_ANGLE);
+
+    for (const [side, pts] of [[-1, leftPts], [1, rightPts]]) {
+      // A. Soft shadow cast by the raised rolling paper curl onto the plaid paper behind it
+      for (let i = 0; i < n - 1; i++) {
+        const a = pts[i], b = pts[i + 1];
+        if (a.open <= 0.02 && b.open <= 0.02) continue;
+        const shSpan = side * (22 + 24 * a.open) * worldScale;
+        ctx.beginPath();
+        ctx.moveTo(a.tipX - side * 4 * worldScale, a.y);
+        ctx.lineTo(a.tipX + shSpan, a.y + 4 * worldScale);
+        ctx.lineTo(b.tipX + shSpan, b.y + 4 * worldScale);
+        ctx.lineTo(b.tipX - side * 4 * worldScale, b.y);
+        ctx.closePath();
+        const midTip = (a.tipX + b.tipX) * 0.5;
+        ctx.fillStyle = linGrad(ctx, midTip, 0, midTip + shSpan, 0, [
+          [0, 'rgba(4, 3, 2, 0.62)'], [0.55, 'rgba(4, 3, 2, 0.28)'], [1, 'rgba(4, 3, 2, 0)']
+        ]);
+        ctx.fill();
+      }
+
+      // B. Per-slice cylindrically shaded pale-kraft paper underside curling back over the plaid
+      for (let i = 0; i < n - 1; i++) {
+        const a = pts[i], b = pts[i + 1];
+        if (a.open <= 0.01 && b.open <= 0.01) continue;
+        const midFold = (a.foldX + b.foldX) * 0.5;
+        const midTip = (a.tipX + b.tipX) * 0.5;
+        if (Math.abs(midTip - midFold) < 1) continue;
+
+        ctx.beginPath();
+        ctx.moveTo(a.foldX, a.y - 0.6);
+        ctx.lineTo(a.tipX, a.y - 0.6);
+        ctx.lineTo(b.tipX, b.y + 0.6);
+        ctx.lineTo(b.foldX, b.y + 0.6);
+        ctx.closePath();
+
+        // Cylindrical lighting strictly perpendicular to the roll at every slice
+        ctx.fillStyle = linGrad(ctx, midFold, 0, midTip, 0, [
+          [0, '#5c5240'],
+          [0.18, '#b5a88f'],
+          [0.38, '#f0e7d4'],
+          [0.72, '#cfc3ab'],
+          [1, '#8f836c']
+        ]);
+        ctx.fill();
+      }
+
+      // C. Crisp dark shadow line along the rolling crease & bright fibrous torn paper edge along the curled lip
+      ctx.strokeStyle = 'rgba(18, 13, 9, 0.52)';
+      ctx.lineWidth = Math.max(1.2, 2.0 * worldScale);
+      ctx.beginPath();
+      let started = false;
+      for (let i = 0; i < n; i++) {
+        if (pts[i].open <= 0.02) continue;
+        if (!started) { ctx.moveTo(pts[i].foldX, pts[i].y); started = true; }
+        else ctx.lineTo(pts[i].foldX, pts[i].y);
+      }
+      if (started) ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(246, 240, 226, 0.88)';
+      ctx.lineWidth = Math.max(1.5, 2.6 * worldScale);
+      ctx.lineJoin = 'miter';
+      ctx.beginPath();
+      started = false;
+      for (let i = 0; i < n; i++) {
+        if (pts[i].open <= 0.02) continue;
+        if (!started) { ctx.moveTo(pts[i].tipX, pts[i].y); started = true; }
+        else ctx.lineTo(pts[i].tipX, pts[i].y);
+      }
+      if (started) ctx.stroke();
+    }
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function drawGiftScreen() {
+    ensureGiftCache();
+    const { viewW, viewH, worldScale, worldOffsetX, worldOffsetY } = state;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, viewW, viewH);
+
+    const cx = worldOffsetX + GIFT_BOX.cx * worldScale;
+    const cy = worldOffsetY + GIFT_BOX.cy * worldScale;
+
+    if (state.giftPhase === 'wrapped') {
+      const hoverScale = state.giftHover ? 1.012 : 1.0;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(hoverScale, hoverScale);
+      ctx.translate(-cx, -cy);
+      ctx.drawImage(giftCanvas, 0, 0, viewW, viewH);
+      ctx.restore();
+
+      const pulse = 0.56 + Math.sin(state.elapsed * 2.4) * 0.16;
+      const promptY = Math.min(viewH - 28, worldOffsetY + (GIFT_BOX.cy + GIFT_BOX.h / 2 + 44) * worldScale);
+      const audioMuted = Boolean(bells.ac && bells.ac.state === 'suspended');
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = `rgba(232, 226, 214, ${pulse.toFixed(3)})`;
+      ctx.font = `${Math.max(12, Math.round(13 * worldScale))}px ${MONO_FONT}`;
+      ctx.fillText(
+        audioMuted ? 'CLICK THE PRESENT TO UNWRAP  ·  ♪ CLICK OUTSIDE FOR MUSIC' : 'CLICK THE PRESENT TO UNWRAP',
+        viewW / 2,
+        promptY
+      );
+      ctx.restore();
+      return;
+    }
+
+    drawCurledGiftTear();
+
+    // Fluttering torn wrapping-paper scraps fading into pure black
+    const t = state.giftTearElapsed / GIFT_TEAR_SLOW;
+    ctx.save();
+    ctx.translate(worldOffsetX, worldOffsetY);
+    ctx.scale(worldScale, worldScale);
+    for (const s of state.giftScraps) {
+      const st = t - s.delay;
+      if (st <= 0) continue;
+      const life = Math.min(1, st / 0.85);
+      const a = (1 - life) * 0.9;
+      if (a <= 0.01) continue;
+      const sx = s.x + s.vx * st;
+      const sy = s.y + s.vy * st + 95 * st * st;
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.translate(sx, sy);
+      ctx.rotate(s.rot + s.vrot * st);
+      ctx.fillStyle = s.color;
+      tracePoly(ctx, [[-s.size, -s.size * 0.5], [s.size * 0.8, -s.size * 0.7], [s.size * 0.6, s.size * 0.6], [-s.size * 0.7, s.size * 0.4]]);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  // =========================================================================
   // 8. INTERACTION, ANIMATION LOOP & BOOT
   // =========================================================================
 
@@ -1559,6 +2307,11 @@
   }
 
   function draw() {
+    if (state.giftPhase !== 'done') {
+      drawGiftScreen();
+      return;
+    }
+
     ensureRoomCache();
 
     const cfg = INTRO[state.introMode];
@@ -1621,7 +2374,17 @@
     const dt = state.lastTime ? Math.min((now - state.lastTime) / 1000, 0.05) : 1 / 60;
     state.lastTime = now;
     state.elapsed += dt;
-    state.introElapsed += dt;
+
+    if (state.giftPhase === 'tearing') {
+      state.giftTearElapsed += dt;
+      if (state.giftTearElapsed >= GIFT_TEAR_DURATION) {
+        state.giftPhase = 'done';
+        fadeOutSleighBells(2.4);
+        resetIntro(false);
+      }
+    } else if (state.giftPhase === 'done') {
+      state.introElapsed += dt;
+    }
 
     const target = (state.pointerInRoom || state.hoveredId !== null || state.selectedIdx >= 0) ? 1 : 0;
     state.revealAlpha += (target - state.revealAlpha) * (1 - Math.exp(-15 * dt));
@@ -1648,8 +2411,10 @@
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       if (state.loopRaf) { cancelAnimationFrame(state.loopRaf); state.loopRaf = 0; }
+      if (bells.timer) { clearTimeout(bells.timer); bells.timer = 0; }
     } else {
       startLoop();
+      if (state.giftPhase !== 'done') startSleighBells();
     }
   });
 
@@ -1660,10 +2425,18 @@
     }
   });
 
-  canvas.addEventListener('pointerdown', () => canvas.focus({ preventScroll: true }));
+  canvas.addEventListener('pointerdown', () => {
+    canvas.focus({ preventScroll: true });
+    if (state.giftPhase !== 'done') startSleighBells();
+  });
 
   canvas.addEventListener('mousemove', (e) => {
     const pt = screenToWorld(e.clientX, e.clientY);
+    if (state.giftPhase !== 'done') {
+      state.giftHover = state.giftPhase === 'wrapped' && isPointInGift(pt);
+      canvas.style.cursor = state.giftHover ? 'pointer' : 'default';
+      return;
+    }
     state.pointerInRoom = isPointInRoom(pt);
     const hit = findHotspotAt(pt);
     state.hoveredId = hit ? hit.id : null;
@@ -1672,6 +2445,7 @@
   });
 
   canvas.addEventListener('mouseleave', () => {
+    state.giftHover = false;
     state.pointerInRoom = false;
     state.hoveredId = null;
     state.selectedIdx = -1;
@@ -1679,7 +2453,13 @@
   });
 
   canvas.addEventListener('click', (e) => {
-    const hit = findHotspotAt(screenToWorld(e.clientX, e.clientY));
+    const pt = screenToWorld(e.clientX, e.clientY);
+    if (state.giftPhase !== 'done') {
+      startSleighBells();
+      if (state.giftPhase === 'wrapped' && isPointInGift(pt)) startUnwrap();
+      return;
+    }
+    const hit = findHotspotAt(pt);
     if (hit) launchGame(hit.href);
   });
 
@@ -1693,6 +2473,11 @@
     if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     if (e.key.length === 1 || NAV_KEYS.has(e.key)) { e.preventDefault(); e.stopPropagation(); }
     const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+
+    if (state.giftPhase !== 'done') {
+      if (state.giftPhase === 'wrapped' && (key === 'Enter' || key === ' ')) startUnwrap();
+      return;
+    }
 
     if (key >= '1' && key <= String(HOTSPOTS.length)) {
       launchGame(HOTSPOTS[Number(key) - 1].href);
@@ -1711,7 +2496,10 @@
   // ---- Boot ----
 
   resize();
-  resetIntro(consumeReturnFlag());
+  const returningFromGame = consumeReturnFlag();
+  state.giftPhase = shouldShowGift(returningFromGame) ? 'wrapped' : 'done';
+  if (state.giftPhase === 'wrapped') startSleighBells();
+  resetIntro(returningFromGame);
   draw();
   canvas.focus({ preventScroll: true });
   startLoop();
