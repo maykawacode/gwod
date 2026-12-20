@@ -1,11 +1,18 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" style="background:#000;color-scheme:dark">
 
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
   <title>Guys without dates club</title>
   <style>
+    @view-transition { navigation: auto; }
+    ::view-transition { background: #000; }
+    ::view-transition-old(root),
+    ::view-transition-new(root) { animation-duration: 0.01s; }
+
     html, body {
       margin: 0;
       padding: 0;
@@ -94,6 +101,25 @@
   ];
 
   const NAV_KEYS = new Set(['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', ' ', 'Tab', 'Backspace']);
+  const RETURN_FLAG = 'gwdc_returning';
+
+  // Staged intro timelines (seconds): dramatic opening reveal on entry vs. snappy fade returning from a game
+  const INTRO = {
+    full: {
+      title: [0.25, 1.35],
+      room: [1.15, 3.10],
+      footer: [2.65, 3.35],
+      subFooter: [3.05, 3.60],
+      dramatic: true
+    },
+    quick: {
+      title: [0.06, 0.62],
+      room: [0.06, 0.68],
+      footer: [0.16, 0.68],
+      subFooter: [0.22, 0.72],
+      dramatic: false
+    }
+  };
 
   // Four interactive game hotspots with tight silhouettes and centered bold red numbers
   const HOTSPOTS = [
@@ -161,11 +187,34 @@
     loopRaf: 0,
     lastTime: 0,
     elapsed: 0,
+    introElapsed: 0,
+    introMode: 'full',
     hoveredId: null,
     selectedIdx: -1,
     pointerInRoom: false,
     revealAlpha: 0
   };
+
+  function consumeReturnFlag() {
+    try {
+      const returning = sessionStorage.getItem(RETURN_FLAG) === '1';
+      if (returning) sessionStorage.removeItem(RETURN_FLAG);
+      return returning;
+    } catch {
+      return false;
+    }
+  }
+
+  function launchGame(href) {
+    try { sessionStorage.setItem(RETURN_FLAG, '1'); } catch { /* ignore private-mode storage errors */ }
+    window.location.href = href;
+  }
+
+  function resetIntro(quick) {
+    const reduced = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    state.introMode = (quick || reduced) ? 'quick' : 'full';
+    state.introElapsed = 0;
+  }
 
   function screenToWorld(sx, sy) {
     return { x: (sx - state.worldOffsetX) / state.worldScale, y: (sy - state.worldOffsetY) / state.worldScale };
@@ -190,6 +239,17 @@
   // =========================================================================
   // 3. PURE MATH & CANVAS PRIMITIVES
   // =========================================================================
+
+  function easeOutCubic(t) {
+    const inv = 1 - t;
+    return 1 - inv * inv * inv;
+  }
+
+  function stageAlpha(t, [start, end]) {
+    if (t <= start) return 0;
+    if (t >= end) return 1;
+    return easeOutCubic((t - start) / (end - start));
+  }
 
   // Deterministic PRNG so floor scuffs, pizza crumbs & dust stay identical across resizes
   function makeRng(seed) {
@@ -1416,14 +1476,15 @@
     ctx.restore();
   }
 
-  function drawHotspots(su) {
-    if (state.revealAlpha <= 0.005) return;
+  function drawHotspots(su, roomAlpha) {
+    const alpha = state.revealAlpha * roomAlpha;
+    if (alpha <= 0.005) return;
     const active = activeHotspot();
 
     for (const h of HOTSPOTS) {
       const isActive = Boolean(active && active.id === h.id);
       ctx.save();
-      ctx.globalAlpha = state.revealAlpha;
+      ctx.globalAlpha = alpha;
       h.traceOutline(ctx);
       ctx.fillStyle = isActive ? 'rgba(232, 56, 50, 0.16)' : 'rgba(232, 56, 50, 0.06)';
       ctx.fill();
@@ -1435,27 +1496,36 @@
     }
 
     for (const h of HOTSPOTS) {
-      drawFunRedNumber(h.key, h.badge.x, h.badge.y, h.badge.tilt, Boolean(active && active.id === h.id), state.revealAlpha);
+      drawFunRedNumber(h.key, h.badge.x, h.badge.y, h.badge.tilt, Boolean(active && active.id === h.id), alpha);
     }
   }
 
-  function drawTitleAndFooter() {
+  function drawTitleAndFooter(titleA, footerA, subFooterA) {
     const { viewW, viewH, worldScale, worldOffsetY } = state;
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    ctx.fillStyle = TITLE_WHITE;
-    ctx.font = `${Math.max(22, Math.round(30 * worldScale))}px ${MONO_FONT}`;
-    ctx.fillText('GUYS WITHOUT DATES CLUB', viewW / 2, Math.max(24, worldOffsetY + 108 * worldScale));
+    if (titleA > 0.002) {
+      ctx.globalAlpha = titleA;
+      ctx.fillStyle = TITLE_WHITE;
+      ctx.font = `${Math.max(22, Math.round(30 * worldScale))}px ${MONO_FONT}`;
+      ctx.fillText('GUYS WITHOUT DATES CLUB', viewW / 2, Math.max(24, worldOffsetY + 108 * worldScale));
+    }
 
-    ctx.fillStyle = 'rgba(236, 230, 218, 0.88)';
-    ctx.font = `${Math.max(12, Math.round(12.5 * worldScale))}px ${MONO_FONT}`;
-    ctx.fillText('FOUR WAYS TO SPEND TIME IN THE BASEMENT', viewW / 2, Math.min(viewH - 30, worldOffsetY + 598 * worldScale));
+    if (footerA > 0.002) {
+      ctx.globalAlpha = footerA;
+      ctx.fillStyle = 'rgba(236, 230, 218, 0.88)';
+      ctx.font = `${Math.max(12, Math.round(12.5 * worldScale))}px ${MONO_FONT}`;
+      ctx.fillText('FOUR WAYS TO SPEND TIME IN THE BASEMENT', viewW / 2, Math.min(viewH - 30, worldOffsetY + 598 * worldScale));
+    }
 
-    ctx.fillStyle = 'rgba(232, 226, 214, 0.58)';
-    ctx.font = `${Math.max(10, Math.round(10.2 * worldScale))}px ${MONO_FONT}`;
-    ctx.fillText('CLICK OR PRESS 1–4', viewW / 2, Math.min(viewH - 13, worldOffsetY + 617 * worldScale));
+    if (subFooterA > 0.002) {
+      ctx.globalAlpha = subFooterA;
+      ctx.fillStyle = 'rgba(232, 226, 214, 0.58)';
+      ctx.font = `${Math.max(10, Math.round(10.2 * worldScale))}px ${MONO_FONT}`;
+      ctx.fillText('CLICK OR PRESS 1–4', viewW / 2, Math.min(viewH - 13, worldOffsetY + 617 * worldScale));
+    }
     ctx.restore();
   }
 
@@ -1490,17 +1560,58 @@
 
   function draw() {
     ensureRoomCache();
-    ctx.drawImage(roomCanvas, 0, 0, state.viewW, state.viewH);
 
-    const su = 1 / state.worldScale;
-    ctx.save();
-    ctx.translate(state.worldOffsetX, state.worldOffsetY);
-    ctx.scale(state.worldScale, state.worldScale);
-    drawLiveDetails(su);
-    drawHotspots(su);
-    ctx.restore();
+    const cfg = INTRO[state.introMode];
+    const t = state.introElapsed;
+    const titleA = stageAlpha(t, cfg.title);
+    const roomP = stageAlpha(t, cfg.room);
+    const footerA = stageAlpha(t, cfg.footer);
+    const subFooterA = stageAlpha(t, cfg.subFooter);
+    // Darker, slower initial emergence during the dramatic opening reveal
+    const roomA = cfg.dramatic ? roomP * roomP * (3 - 2 * roomP) : roomP;
 
-    drawTitleAndFooter();
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, state.viewW, state.viewH);
+
+    if (roomA > 0.002) {
+      const cx = state.worldOffsetX + 600 * state.worldScale;
+      const cy = state.worldOffsetY + 365 * state.worldScale;
+      const zoom = cfg.dramatic ? 1 + (1 - roomP) * 0.038 : 1;
+
+      ctx.save();
+      ctx.globalAlpha = roomA;
+      if (zoom > 1.0001) {
+        ctx.translate(cx, cy);
+        ctx.scale(zoom, zoom);
+        ctx.translate(-cx, -cy);
+      }
+      ctx.drawImage(roomCanvas, 0, 0, state.viewW, state.viewH);
+
+      const su = 1 / state.worldScale;
+      ctx.translate(state.worldOffsetX, state.worldOffsetY);
+      ctx.scale(state.worldScale, state.worldScale);
+      drawLiveDetails(su);
+      drawHotspots(su, roomA);
+      ctx.restore();
+
+      // Expanding overhead spotlight curtain blooming outward from the center of the basement
+      if (cfg.dramatic && roomP < 0.999) {
+        const innerR = (18 + roomP * 430) * state.worldScale;
+        const outerR = (95 + roomP * 560) * state.worldScale;
+        const veilA = (1 - roomP) * 0.96;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(1, 0.64);
+        drawBox(ctx, -state.viewW, -state.viewH * 2, state.viewW * 2, state.viewH * 4, radGrad(ctx, 0, 0, innerR, 0, 0, outerR, [
+          [0, 'rgba(0, 0, 0, 0)'],
+          [0.55, `rgba(0, 0, 0, ${(veilA * 0.65).toFixed(3)})`],
+          [1, `rgba(0, 0, 0, ${veilA.toFixed(3)})`]
+        ]));
+        ctx.restore();
+      }
+    }
+
+    drawTitleAndFooter(titleA, footerA, subFooterA);
   }
 
   function tick(now) {
@@ -1510,6 +1621,7 @@
     const dt = state.lastTime ? Math.min((now - state.lastTime) / 1000, 0.05) : 1 / 60;
     state.lastTime = now;
     state.elapsed += dt;
+    state.introElapsed += dt;
 
     const target = (state.pointerInRoom || state.hoveredId !== null || state.selectedIdx >= 0) ? 1 : 0;
     state.revealAlpha += (target - state.revealAlpha) * (1 - Math.exp(-15 * dt));
@@ -1541,6 +1653,13 @@
     }
   });
 
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) {
+      resetIntro(consumeReturnFlag() || true);
+      startLoop();
+    }
+  });
+
   canvas.addEventListener('pointerdown', () => canvas.focus({ preventScroll: true }));
 
   canvas.addEventListener('mousemove', (e) => {
@@ -1561,7 +1680,7 @@
 
   canvas.addEventListener('click', (e) => {
     const hit = findHotspotAt(screenToWorld(e.clientX, e.clientY));
-    if (hit) window.location.href = hit.href;
+    if (hit) launchGame(hit.href);
   });
 
   window.addEventListener('keypress', (e) => {
@@ -1576,7 +1695,7 @@
     const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
 
     if (key >= '1' && key <= String(HOTSPOTS.length)) {
-      window.location.href = HOTSPOTS[Number(key) - 1].href;
+      launchGame(HOTSPOTS[Number(key) - 1].href);
     } else if (key === 'ArrowRight' || key === 'd' || key === 'Tab') {
       state.hoveredId = null;
       state.selectedIdx = (state.selectedIdx + 1) % HOTSPOTS.length;
@@ -1585,13 +1704,15 @@
       state.selectedIdx = (state.selectedIdx - 1 + HOTSPOTS.length) % HOTSPOTS.length;
     } else if (key === 'Enter' || key === ' ') {
       const target = activeHotspot();
-      if (target) window.location.href = target.href;
+      if (target) launchGame(target.href);
     }
   }, { capture: true });
 
   // ---- Boot ----
 
   resize();
+  resetIntro(consumeReturnFlag());
+  draw();
   canvas.focus({ preventScroll: true });
   startLoop();
 })();
