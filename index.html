@@ -30,11 +30,32 @@
       outline: none;
       touch-action: none;
     }
+
+    #game-frame {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      background: #000;
+      z-index: 10;
+    }
+
+    #transition-veil {
+      position: fixed;
+      inset: 0;
+      background: #000;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 20;
+      transition: opacity 0.36s ease-in-out;
+    }
   </style>
 </head>
 
 <body>
 <canvas id="plan" tabindex="0"></canvas>
+<div id="transition-veil"></div>
 
 <script>
 // Guys without dates club — Top-Down Basement Rec Room Launcher
@@ -176,6 +197,7 @@
   // =========================================================================
 
   const canvas = document.getElementById('plan');
+  const veil = document.getElementById('transition-veil');
   const ctx = canvas.getContext('2d');
   const roomCanvas = document.createElement('canvas');
   const rctx = roomCanvas.getContext('2d');
@@ -198,6 +220,8 @@
     elapsed: 0,
     introElapsed: 0,
     introMode: 'full',
+    inGame: false,
+    gameFrame: null,
     giftPhase: 'done', // 'wrapped' | 'tearing' | 'done'
     giftHover: false,
     giftTearElapsed: 0,
@@ -228,9 +252,72 @@
     }
   }
 
+  function focusGameFrame(frame) {
+    try {
+      if (frame.contentWindow) frame.contentWindow.focus();
+      const inner = frame.contentDocument && frame.contentDocument.querySelector('canvas');
+      if (inner) inner.focus({ preventScroll: true });
+    } catch { /* ignore cross-origin/file:// focus restrictions */ }
+  }
+
+  // Host each game inside a full-viewport #000 iframe behind #transition-veil so neither entering nor quitting can flash white
   function launchGame(href) {
-    try { sessionStorage.setItem(RETURN_FLAG, '1'); } catch { /* ignore private-mode storage errors */ }
-    window.location.href = href;
+    if (state.inGame) return;
+    state.inGame = true;
+    state.pointerInRoom = false;
+    state.hoveredId = null;
+    state.selectedIdx = -1;
+    canvas.style.cursor = 'default';
+
+    veil.style.pointerEvents = 'all';
+    requestAnimationFrame(() => { veil.style.opacity = '1'; });
+
+    setTimeout(() => {
+      if (!state.inGame) return;
+      stopLoop();
+
+      const frame = document.createElement('iframe');
+      frame.id = 'game-frame';
+      frame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
+      frame.referrerPolicy = 'strict-origin-when-cross-origin';
+
+      let revealed = false;
+      const revealGame = () => {
+        if (revealed || state.gameFrame !== frame) return;
+        revealed = true;
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (state.gameFrame !== frame) return;
+          focusGameFrame(frame);
+          veil.style.opacity = '0';
+          veil.style.pointerEvents = 'none';
+        }));
+      };
+
+      frame.addEventListener('load', revealGame, { once: true });
+      setTimeout(revealGame, 1200);
+      frame.src = href;
+      document.body.appendChild(frame);
+      state.gameFrame = frame;
+    }, 380);
+  }
+
+  function closeGame() {
+    if (!state.inGame) return;
+    // Paint pure #000 on the basement canvas BEFORE removing the blacked-out game iframe (zero white flash)
+    state.giftPhase = 'done';
+    resetIntro(true);
+    state.revealAlpha = 0;
+    draw();
+
+    if (state.gameFrame) {
+      state.gameFrame.remove();
+      state.gameFrame = null;
+    }
+    state.inGame = false;
+    veil.style.opacity = '0';
+    veil.style.pointerEvents = 'none';
+    canvas.focus({ preventScroll: true });
+    startLoop();
   }
 
   function resetIntro(quick) {
@@ -2369,7 +2456,7 @@
 
   function tick(now) {
     state.loopRaf = 0;
-    if (document.hidden) return;
+    if (document.hidden || state.inGame) return;
 
     const dt = state.lastTime ? Math.min((now - state.lastTime) / 1000, 0.05) : 1 / 60;
     state.lastTime = now;
@@ -2394,8 +2481,15 @@
     state.loopRaf = requestAnimationFrame(tick);
   }
 
+  function stopLoop() {
+    if (state.loopRaf) {
+      cancelAnimationFrame(state.loopRaf);
+      state.loopRaf = 0;
+    }
+  }
+
   function startLoop() {
-    if (!state.loopRaf && !document.hidden) {
+    if (!state.loopRaf && !document.hidden && !state.inGame) {
       state.lastTime = 0;
       state.loopRaf = requestAnimationFrame(tick);
     }
@@ -2403,14 +2497,22 @@
 
   // ---- Event Listeners ----
 
+  window.addEventListener('message', (e) => {
+    if (e.data && e.data.type === 'gwdc:quit') closeGame();
+  });
+
   window.addEventListener('resize', () => {
     if (state.resizeRaf) return;
-    state.resizeRaf = requestAnimationFrame(() => { state.resizeRaf = 0; resize(); draw(); });
+    state.resizeRaf = requestAnimationFrame(() => {
+      state.resizeRaf = 0;
+      resize();
+      if (!state.inGame) draw();
+    });
   });
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      if (state.loopRaf) { cancelAnimationFrame(state.loopRaf); state.loopRaf = 0; }
+      stopLoop();
       if (bells.timer) { clearTimeout(bells.timer); bells.timer = 0; }
     } else {
       startLoop();
@@ -2419,7 +2521,7 @@
   });
 
   window.addEventListener('pageshow', (e) => {
-    if (e.persisted) {
+    if (e.persisted && !state.inGame) {
       resetIntro(consumeReturnFlag() || true);
       startLoop();
     }
@@ -2431,6 +2533,7 @@
   });
 
   canvas.addEventListener('mousemove', (e) => {
+    if (state.inGame) return;
     const pt = screenToWorld(e.clientX, e.clientY);
     if (state.giftPhase !== 'done') {
       state.giftHover = state.giftPhase === 'wrapped' && isPointInGift(pt);
@@ -2453,6 +2556,7 @@
   });
 
   canvas.addEventListener('click', (e) => {
+    if (state.inGame) return;
     const pt = screenToWorld(e.clientX, e.clientY);
     if (state.giftPhase !== 'done') {
       startSleighBells();
@@ -2464,15 +2568,24 @@
   });
 
   window.addEventListener('keypress', (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    if (state.inGame || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     e.preventDefault();
     e.stopPropagation();
   }, { capture: true });
 
   window.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
-    if (e.key.length === 1 || NAV_KEYS.has(e.key)) { e.preventDefault(); e.stopPropagation(); }
     const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (state.inGame) {
+      if (key === 'q') {
+        e.preventDefault();
+        veil.style.pointerEvents = 'all';
+        veil.style.opacity = '1';
+        setTimeout(closeGame, 380);
+      }
+      return;
+    }
+    if (e.key.length === 1 || NAV_KEYS.has(e.key)) { e.preventDefault(); e.stopPropagation(); }
 
     if (state.giftPhase !== 'done') {
       if (state.giftPhase === 'wrapped' && (key === 'Enter' || key === ' ')) startUnwrap();
