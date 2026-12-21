@@ -60,6 +60,29 @@
       height: 100%;
     }
 
+    /* Native HTML5 video for direct MP4/WebM streams (zero ads, zero player chrome) */
+    #crt-viewport video {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      background: #000;
+      display: block;
+      pointer-events: none;
+    }
+
+    #crt-viewport.letterbox video {
+      object-fit: contain;
+    }
+
+    #yt-wrap {
+      position: absolute;
+      inset: 0;
+      display: none;
+      pointer-events: none;
+    }
+
     /* Subtle CRT scanline sheen + static/OSD canvas layered over the video */
     #crt-overlay {
       position: fixed;
@@ -76,37 +99,37 @@
 
 <script>
 // Cable TV — interactive retro basement TV & 21-channel rotary cable box.
-// Zero dependencies: native Canvas 2D art + synthesized Web Audio + persistent YouTube IFrame API player.
+// Zero dependencies: native Canvas 2D art + synthesized Web Audio + hybrid MP4 / YouTube player.
 
 (() => {
   'use strict';
 
   // ---- Channel Lineup (1–21) ----------------------------------------------
-  // Paste any YouTube video ID or URL into `video` (supports &t= / &start= timestamps).
-  // Add `fit: 'letterbox'` for widescreen films so they letterbox cleanly inside the 4:3 CRT.
+  // Paste either a direct .mp4/.webm URL (e.g., Archive.org — zero ads) or any YouTube URL/ID into `video`.
+  // Optional: `start` (seconds) skips opening slates; `fit: 'letterbox'` preserves widescreen aspect ratio.
 
   const CHANNELS = [
-    { ch: 1,  name: 'THE YOUNG ONES',      video: 'https://youtu.be/Hzf1_6ROslI' },
-    { ch: 2,  name: 'MARRIED W/ CHILDREN', video: 'https://youtu.be/9Ok20qMhSx0' },
-    { ch: 3,  name: 'THE SIMPSONS',        video: 'https://youtu.be/ZZ1JhP3yWLE' },
-    { ch: 4,  name: 'THE WARRIORS',        video: 'https://youtu.be/Nsgtl6MF8RU', fit: 'letterbox' },
-    { ch: 5,  name: 'CREEPSHOW',           video: 'https://youtu.be/owdnnaNs2RI', fit: 'letterbox' },
-    { ch: 6,  name: '21 JUMP STREET',      video: 'https://www.youtube.com/embed/_2V1Hz2D2nY' },
-    { ch: 7,  name: 'ARSENIO HALL',        video: 'https://youtu.be/t3n4ToVNyXQ' },
-    { ch: 8,  name: 'WEIRD SCIENCE',       video: 'https://youtu.be/oukISIP9JIA' },
-    { ch: 9,  name: 'IN LIVING COLOR',     video: 'https://www.youtube.com/watch?v=sWHX7QF8ETE' },
-    { ch: 10, name: 'MONTY PYTHON',        video: 'https://www.youtube.com/watch?v=iV2ViNJFZC8' },
-    { ch: 11, name: 'FERRIS BUELLER',      video: 'https://youtu.be/C5JgIq8OQmA' },
-    { ch: 12, name: 'BOB ROSS',            video: 'https://www.youtube.com/watch?v=oh5p5f5_-7A' },
-    { ch: 13, name: 'DEVO',                video: 'https://www.youtube.com/watch?v=j_QLzthSkfM' },
-    { ch: 14, name: 'MADNESS',             video: 'https://youtu.be/KwIe_sjKeAY' },
-    { ch: 15, name: 'TALKING HEADS',       video: 'https://www.youtube.com/watch?v=5IsSpAOD6K8' },
-    { ch: 16, name: 'FAST TIMES',          video: 'https://youtu.be/JuewrIz9_oc' },
-    { ch: 17, name: 'COME ON EILEEN',      video: 'https://youtu.be/6BODDyZRF6A' },
-    { ch: 18, name: 'THE BANGLES',         video: 'https://youtu.be/Cv6tuzHUuuk' },
-    { ch: 19, name: 'A-HA',                video: 'https://www.youtube.com/watch?v=djV11Xbc914' },
-    { ch: 20, name: 'CHANNEL 20',          video: 'https://youtu.be/2KYlx5FJOHM' },
-    { ch: 21, name: 'APOLLO 1992',         video: 'https://youtu.be/ynJ7qjpJBLI' }
+    { ch: 1,  name: 'THE YOUNG ONES',      start: 45, video: 'https://archive.org/download/the-young-ones-s-01-ep-04-bomb/The%20Young%20Ones%20-%20S01EP01%20Demolition.mp4' },
+    { ch: 2,  name: 'MARRIED W/ CHILDREN', start: 60, video: 'https://archive.org/download/lime-torrents.lol-married....with.-children.-1987.-complete.-seasons.-1.to.-11.-tvrip.x-264.i-c/Married...%20with%20Children%201987%20Complete%20Seasons%201%20to%2011%20TVRip%20x264%20%5Bi_c%5D/Season%2011/Married...%20with%20Children%20-%20S11E18%20-%20A%20Babe%20in%20Toyland.mp4' },
+    { ch: 3,  name: 'THE SIMPSONS',        start: 15, video: 'https://archive.org/download/the-simpsons-some-enchanted-evening-pilot-episode/The%20Simpsons%20-%20Some%20Enchanted%20Evening%20(Pilot%20Episode).mp4' },
+    { ch: 4,  name: 'THE WARRIORS',        start: 15, video: "https://archive.org/download/the-warriors-1979-paramounts-first-video-release-circa-1980/The%20Warriors%201979%20Paramount's%20First%20Video%20Release%2C%20Circa%201980.mp4" },
+    { ch: 5,  name: 'CREEPSHOW',           start: 8,  video: 'https://archive.org/download/creepshow_202212/CREEPSHOW_NA_4X3FF_SIDE_A4.mp4' },
+    { ch: 6,  name: '21 JUMP STREET',      start: 75, video: "https://archive.org/download/21-jump-street_202404/S1E05%20My%20Future's%20So%20Bright%2C%20I%20Gotta%20Wear%20Shades.mp4" },
+    { ch: 7,  name: 'ARSENIO HALL',        start: 90, video: 'https://archive.org/download/TheArsenioHallShowMay271992/The-Arsenio-Hall-Show-May-27_-1992.mp4' },
+    { ch: 8,  name: 'WEIRD SCIENCE',       start: 0,  video: 'https://archive.org/download/turner_video_1426/1426.ia.mp4' },
+    { ch: 9,  name: 'IN LIVING COLOR',     start: 65, video: 'https://archive.org/download/in-living-color-season-one/In%20Living%20Color%20S01E01.mp4' },
+    { ch: 10, name: 'MONTY PYTHON',        start: 45, video: 'https://archive.org/download/monty-python-flying-circus-S01E05-cc-woc-1995-08/monty-python-flying-circus-S01E05-cc-woc-1995-08.mp4' },
+    { ch: 11, name: 'BEAVIS & BUTT-HEAD',  start: 12, video: 'https://archive.org/download/youtube-eje-KaSjAZk/NA-The%20Ultimate%20Beavis%20%26%20Butt-head%20Collection%20%EF%BD%9C%20Letterman-eje-KaSjAZk-1080p.mp4' },
+    { ch: 12, name: 'BOB ROSS',            start: 75, video: 'https://archive.org/download/the-joy-painting-almost-hd/The%20Joy%20of%20Painting%20-%20S01E09%20-%20Seascape%20(Season%201%20Episode%209).mp4' },
+    { ch: 13, name: 'DEVO',                start: 0,  video: 'https://archive.org/download/20220921_20220921_0218/whipit.ia.mp4' },
+    { ch: 14, name: 'MADNESS',             start: 0,  video: 'https://archive.org/download/madness-our-house-official-4-k-video/Madness%20-%20Our%20House%20(Official%204K%20Video).mp4' },
+    { ch: 15, name: 'TALKING HEADS',       start: 0,  video: 'https://archive.org/download/talking-heads-once-in-a-lifetime-4k-60fps/Talking%20Heads%20-%20Once%20In%20A%20Lifetime%20(4k60fps).ia.mp4' },
+    { ch: 16, name: 'FAST TIMES',          start: 15, video: "https://archive.org/download/fast-times-at-ridgemont-high-tv-cut-scenes/Fast%20Times%20at%20Ridgemont%20High%20'TV%20Cut'%20Scenes.mp4" },
+    { ch: 17, name: 'COME ON EILEEN',      start: 0,  video: 'https://archive.org/download/DexysMidnightRunnersComeOnEileenOriginalPromoRestored1982HD/Dexys%20Midnight%20Runners%20-%20Come%20On%20Eileen%20(Original%20Promo%20Restored)%20(1982)%20(HD).mp4' },
+    { ch: 18, name: 'THE BANGLES',         start: 0,  video: 'https://archive.org/download/Bangles_Walk_Like_An_Egyptian/Bangles_Walk_Like_An_Egyptian.mp4' },
+    { ch: 19, name: 'A-HA',                start: 0,  video: 'https://archive.org/download/9lines-AHaTakeOnMe172/9lines-AHaTakeOnMe172_512kb.mp4' },
+    { ch: 20, name: 'MTV 1985',            start: 10, video: 'https://archive.org/download/vts-01-1_20201014_1941/1985-12-31%20(Top%20100%20Countdown)/Disc%2001/VTS_01_5.mp4' },
+    { ch: 21, name: 'APOLLO',              start: 30, video: 'https://archive.org/download/ItSShowtimeAtTheApolloClipDecember191987/It_s-Showtime-At-The-Apollo-clip-_December-19_-1987_.mp4' }
   ];
 
   // ---- Layout, Timing & Scene Data (Virtual 1200x800 World) ---------------
@@ -128,8 +151,8 @@
     osdVolume: 1.8,
     powerCollapseRate: 4.8,
     vcrBlinkPeriod: 0.96,
-    bufferNudgeAt: 1.25,
-    bufferMaxWait: 4.0,
+    bufferNudgeAt: 1.5,
+    bufferMaxWait: 8.0,
     digitCommitMs: 450
   };
 
@@ -345,7 +368,11 @@
     };
   }
 
-  // ---- YouTube URL Helpers ------------------------------------------------
+  // ---- Media URL Helpers (Direct MP4/WebM + YouTube) ----------------------
+
+  function isDirectVideoUrl(input) {
+    return /\.(?:mp4|webm|m4v|ogv)(?:[?#]|$)/i.test((input || '').trim());
+  }
 
   function extractYouTubeId(input) {
     if (!input) return '';
@@ -408,6 +435,7 @@
     digitBuffer: '',          // allows typing "14" on keyboard to jump to channel 14
     digitTimer: null,
     activeVideoId: '',
+    activeMediaType: '',      // 'direct' | 'youtube' | ''
     iframe: null,
     userInteracted: false,
     videoBuffering: true,
@@ -493,8 +521,12 @@
     });
   });
 
-  // ---- Channel, Volume & Power Actions (Persistent YouTube Player) --------
+  // ---- Channel, Volume & Power Actions (Hybrid MP4 + YouTube Player) ------
 
+  let videoEl = null;
+  let mediaToken = 0;
+  let ytWrap = null;
+  let ytApiLoaded = false;
   let ytApiReady = Boolean(window.YT && window.YT.Player);
   let ytPlayer = null;
   let ytPlayerReady = false;
@@ -506,6 +538,10 @@
     catch (_) { try { sceneCanvas.focus(); } catch (_) { } }
   }
 
+  function shouldMuteMedia() {
+    return !state.userInteracted || audio.isMuted() || state.volume === 0;
+  }
+
   function suppressCaptions(player) {
     const p = player || ytPlayer;
     if (!p) return;
@@ -514,24 +550,129 @@
     try { if (typeof p.unloadModule === 'function') p.unloadModule('cc'); } catch (_) { }
   }
 
-  function syncYouTubeVolume() {
-    if (!ytPlayer || !ytPlayerReady) return;
+  function syncMediaVolume() {
+    const muted = shouldMuteMedia();
+    if (videoEl) {
+      try {
+        videoEl.muted = muted;
+        videoEl.volume = state.volume / 10;
+      } catch (_) { }
+    }
+    if (ytPlayer && ytPlayerReady) {
+      try {
+        if (muted) {
+          ytPlayer.mute();
+        } else {
+          ytPlayer.unMute();
+          ytPlayer.setVolume(state.volume * 10);
+        }
+      } catch (_) { }
+    }
+  }
+
+  function safePlayVideo() {
+    if (!videoEl || state.activeMediaType !== 'direct' || !state.power) return;
+    syncMediaVolume();
     try {
-      if (!state.userInteracted || audio.isMuted() || state.volume === 0) {
-        ytPlayer.mute();
-      } else {
-        ytPlayer.unMute();
-        ytPlayer.setVolume(state.volume * 10);
+      const p = videoEl.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {
+          // If the browser blocks unmuted autoplay, fall back to muted playback so video still runs
+          if (videoEl && !videoEl.muted) {
+            videoEl.muted = true;
+            try {
+              const p2 = videoEl.play();
+              if (p2 && typeof p2.catch === 'function') p2.catch(() => { });
+            } catch (_) { }
+          }
+        });
       }
     } catch (_) { }
   }
 
+  function ensureVideoElement() {
+    if (videoEl) return videoEl;
+    videoEl = document.createElement('video');
+    videoEl.playsInline = true;
+    videoEl.setAttribute('playsinline', '');
+    videoEl.setAttribute('webkit-playsinline', '');
+    videoEl.autoplay = true;
+    videoEl.loop = true;
+    videoEl.muted = true;
+    videoEl.preload = 'auto';
+
+    videoEl.addEventListener('loadedmetadata', () => {
+      if (videoEl._token !== mediaToken || state.activeMediaType !== 'direct') return;
+      const startSec = videoEl._startSec || 0;
+      const dur = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+      if (startSec > 0 && dur > 20) {
+        try { videoEl.currentTime = Math.min(startSec, Math.max(0, dur - 15)); } catch (_) { }
+      }
+      safePlayVideo();
+    });
+
+    videoEl.addEventListener('playing', () => {
+      if (videoEl._token !== mediaToken || state.activeMediaType !== 'direct') return;
+      if (state.videoBuffering) {
+        state.videoBuffering = false;
+        state.staticTime = Math.max(state.staticTime, TIMING.staticPostPlay);
+        state.overlayDirty = true;
+      }
+    });
+
+    videoEl.addEventListener('error', () => {
+      if (!videoEl.getAttribute('src') || videoEl._token !== mediaToken || state.activeMediaType !== 'direct') return;
+      state.videoBuffering = false;
+      state.videoError = true;
+      crtViewport.style.display = 'none';
+      state.overlayDirty = true;
+    });
+
+    crtViewport.appendChild(videoEl);
+    return videoEl;
+  }
+
+  function stopDirectVideo() {
+    if (!videoEl) return;
+    try { videoEl.pause(); } catch (_) { }
+    videoEl.removeAttribute('src');
+    try { videoEl.load(); } catch (_) { }
+    videoEl.style.display = 'none';
+  }
+
+  function stopYouTubeVideo() {
+    pendingVideo = null;
+    if (ytWrap) ytWrap.style.display = 'none';
+    if (ytPlayer && ytPlayerReady) {
+      try { ytPlayer.pauseVideo(); } catch (_) { }
+    }
+  }
+
+  function ensureYouTubeApi() {
+    if (!IS_HTTP || ytApiReady || ytApiLoaded) return;
+    ytApiLoaded = true;
+    const prevReady = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      if (typeof prevReady === 'function') prevReady();
+      ytApiReady = true;
+      if (state.power && state.activeMediaType === 'youtube' && state.activeVideoId && !ytPlayer) {
+        const entry = CHANNELS[state.channel - 1];
+        createYouTubePlayer(state.activeVideoId, entry.start || extractStartSeconds(entry.video));
+      }
+    };
+    const apiScript = document.createElement('script');
+    apiScript.src = 'https://www.youtube.com/iframe_api';
+    apiScript.async = true;
+    document.head.appendChild(apiScript);
+  }
+
   function playOnExistingPlayer(videoId, startSeconds) {
     crtViewport.style.display = 'block';
+    if (ytWrap) ytWrap.style.display = 'block';
     if (ytPlayer && ytPlayerReady) {
       try {
         ytPlayer.loadVideoById({ videoId, startSeconds: startSeconds || 0 });
-        syncYouTubeVolume();
+        syncMediaVolume();
         suppressCaptions(ytPlayer);
         ytPlayer.playVideo();
       } catch (_) { }
@@ -544,10 +685,15 @@
   function createYouTubePlayer(videoId, startSeconds) {
     if (ytPlayer || !window.YT || !window.YT.Player) return;
     pendingVideo = null;
-    crtViewport.innerHTML = '<div id="yt-player"></div>';
+    if (!ytWrap) {
+      ytWrap = document.createElement('div');
+      ytWrap.id = 'yt-wrap';
+      crtViewport.appendChild(ytWrap);
+    }
+    ytWrap.innerHTML = '<div id="yt-player"></div>';
+    ytWrap.style.display = 'block';
     crtViewport.style.display = 'block';
 
-    const startMuted = !state.userInteracted || audio.isMuted() || state.volume === 0;
     const playerVars = {
       autoplay: 1,
       controls: 0,
@@ -559,7 +705,7 @@
       modestbranding: 1,
       enablejsapi: 1,
       origin: window.location.origin,
-      mute: startMuted ? 1 : 0
+      mute: shouldMuteMedia() ? 1 : 0
     };
     if (startSeconds > 0) playerVars.start = startSeconds;
 
@@ -578,12 +724,12 @@
           }
           suppressCaptions(ev.target);
           focusScene();
-          if (pendingVideo) {
+          if (pendingVideo && state.activeMediaType === 'youtube') {
             const next = pendingVideo;
             pendingVideo = null;
             playOnExistingPlayer(next.videoId, next.startSeconds);
-          } else if (state.power && state.activeVideoId) {
-            syncYouTubeVolume();
+          } else if (state.power && state.activeMediaType === 'youtube' && state.activeVideoId) {
+            syncMediaVolume();
             try { ev.target.playVideo(); } catch (_) { }
           } else {
             try { ev.target.stopVideo(); } catch (_) { }
@@ -593,21 +739,20 @@
           suppressCaptions(ev.target);
         },
         onStateChange(ev) {
+          if (state.activeMediaType !== 'youtube') return;
           if (ev.data === window.YT.PlayerState.PLAYING) {
             suppressCaptions(ev.target);
-            // Release tuning static shortly after video starts playing (hides center play button & load flash)
             if (state.videoBuffering) {
               state.videoBuffering = false;
               state.staticTime = Math.max(state.staticTime, TIMING.staticPostPlay);
               state.overlayDirty = true;
             }
           } else if (ev.data === window.YT.PlayerState.ENDED && state.power && state.activeVideoId) {
-            // Loop the broadcast clip seamlessly when it finishes
             try { ev.target.playVideo(); } catch (_) { }
           }
         },
         onError() {
-          // Gracefully fall back to our vector "NO SIGNAL" card instead of raw YouTube error chrome
+          if (state.activeMediaType !== 'youtube') return;
           state.videoBuffering = false;
           state.videoError = true;
           crtViewport.style.display = 'none';
@@ -617,29 +762,16 @@
     });
   }
 
-  if (IS_HTTP && !ytApiReady) {
-    const prevReady = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      if (typeof prevReady === 'function') prevReady();
-      ytApiReady = true;
-      if (state.power && state.activeVideoId && !ytPlayer) {
-        const entry = CHANNELS[state.channel - 1];
-        createYouTubePlayer(state.activeVideoId, extractStartSeconds(entry.video));
-      }
-    };
-    const apiScript = document.createElement('script');
-    apiScript.src = 'https://www.youtube.com/iframe_api';
-    apiScript.async = true;
-    document.head.appendChild(apiScript);
-  }
-
   function unlockSound() {
     if (state.userInteracted) return;
     state.userInteracted = true;
     state.overlayDirty = true;
-    syncYouTubeVolume();
-    suppressCaptions(ytPlayer);
-    if (ytPlayer && ytPlayerReady && state.power && state.activeVideoId) {
+    syncMediaVolume();
+    if (!state.power || !state.activeVideoId) return;
+    if (state.activeMediaType === 'direct') {
+      safePlayVideo();
+    } else if (state.activeMediaType === 'youtube' && ytPlayer && ytPlayerReady) {
+      suppressCaptions(ytPlayer);
       try { ytPlayer.playVideo(); } catch (_) { }
     }
   }
@@ -654,41 +786,70 @@
 
   function loadChannelVideo() {
     const entry = CHANNELS[state.channel - 1];
-    const videoId = (state.power && IS_HTTP) ? extractYouTubeId(entry.video) : '';
-    const startSec = extractStartSeconds(entry.video);
-    crtViewport.classList.toggle('letterbox', entry.fit === 'letterbox');
-    if (videoId === state.activeVideoId && !state.videoError) return;
+    const rawUrl = (entry.video || '').trim();
+    let mediaType = '';
+    let mediaKey = '';
+    if (state.power && rawUrl) {
+      if (isDirectVideoUrl(rawUrl)) {
+        mediaType = 'direct';
+        mediaKey = rawUrl;
+      } else if (IS_HTTP) {
+        const ytId = extractYouTubeId(rawUrl);
+        if (ytId) {
+          mediaType = 'youtube';
+          mediaKey = ytId;
+        }
+      }
+    }
 
-    state.activeVideoId = videoId;
+    const startSec = Number.isFinite(entry.start) ? entry.start : extractStartSeconds(rawUrl);
+    crtViewport.classList.toggle('letterbox', entry.fit === 'letterbox');
+    if (mediaKey === state.activeVideoId && mediaType === state.activeMediaType && !state.videoError) return;
+
+    mediaToken += 1;
+    state.activeVideoId = mediaKey;
+    state.activeMediaType = mediaType;
     state.videoError = false;
     state.overlayDirty = true;
 
-    if (!videoId) {
-      pendingVideo = null;
+    if (!mediaKey) {
       state.videoBuffering = false;
       state.bufferTime = 0;
       state.bufferNudged = false;
+      stopDirectVideo();
+      stopYouTubeVideo();
       crtViewport.style.display = 'none';
-      if (ytPlayer && ytPlayerReady) {
-        try { ytPlayer.stopVideo(); } catch (_) { }
-      }
       return;
     }
 
-    // Hold analog static until YouTube reports PLAYING so the center play button never flashes
+    // Hold analog static until playback begins so loading frames never flash
     state.videoBuffering = true;
     state.bufferTime = 0;
     state.bufferNudged = false;
 
-    if (ytPlayer) {
-      playOnExistingPlayer(videoId, startSec);
+    if (mediaType === 'direct') {
+      stopYouTubeVideo();
+      const v = ensureVideoElement();
+      v._token = mediaToken;
+      v._startSec = startSec;
+      v.style.display = 'block';
+      crtViewport.style.display = 'block';
+      syncMediaVolume();
+      v.src = mediaKey;
+      try { v.load(); } catch (_) { }
+      safePlayVideo();
+      focusScene();
       return;
     }
 
-    if (ytApiReady) {
-      createYouTubePlayer(videoId, startSec);
+    stopDirectVideo();
+    ensureYouTubeApi();
+    if (ytPlayer) {
+      playOnExistingPlayer(mediaKey, startSec);
+    } else if (ytApiReady) {
+      createYouTubePlayer(mediaKey, startSec);
     } else {
-      pendingVideo = { videoId, startSeconds: startSec };
+      pendingVideo = { videoId: mediaKey, startSeconds: startSec };
     }
   }
 
@@ -714,7 +875,7 @@
     state.sceneDirty = true;
     state.overlayDirty = true;
     audio.dialClick();
-    syncYouTubeVolume();
+    syncMediaVolume();
   }
 
   function togglePower() {
@@ -733,7 +894,7 @@
     state.osdTime = TIMING.osdVolume;
     state.sceneDirty = true;
     state.overlayDirty = true;
-    syncYouTubeVolume();
+    syncMediaVolume();
   }
 
   // ---- Vector Drawing Helpers ---------------------------------------------
@@ -1819,14 +1980,14 @@
         const hintMsg = state.videoError
           ? 'NO SIGNAL — TRY ANOTHER CHANNEL'
           : (!IS_HTTP && extractYouTubeId(entry.video))
-            ? 'LAUNCH VIA PLAY ARCADE.COMMAND'
-            : 'ADD YOUTUBE LINK IN CHANNELS[]';
+            ? 'OPEN OVER HTTP/HTTPS FOR YOUTUBE'
+            : 'ADD VIDEO LINK IN CHANNELS[]';
         drawCrtText(hintMsg, cy + h * 0.18, hintPx);
       }
     }
 
-    // For letterboxed widescreen movies, mask YouTube's top title bar & bottom watermark cleanly inside the black bars
-    if (!showStatic && hasVideo && entry.fit === 'letterbox') {
+    // For letterboxed YouTube movies, mask YouTube's top title bar & bottom watermark inside the black bars
+    if (!showStatic && hasVideo && entry.fit === 'letterbox' && state.activeMediaType === 'youtube') {
       const barH = Math.round(h * 0.13);
       octx.fillStyle = '#000';
       octx.fillRect(0, 0, w, barH);
@@ -1994,6 +2155,9 @@
     isQuitting = true;
     clearDigitBuffer();
     try { sessionStorage.setItem('gwdc_returning', '1'); } catch (_) { }
+    if (videoEl) {
+      try { videoEl.muted = true; videoEl.pause(); } catch (_) { }
+    }
     if (ytPlayer && ytPlayerReady) {
       try { ytPlayer.mute(); } catch (_) { }
       try { ytPlayer.pauseVideo(); } catch (_) { }
@@ -2100,9 +2264,13 @@
 
     if (state.videoBuffering && state.activeVideoId && state.power) {
       state.bufferTime += dt;
-      if (!state.bufferNudged && state.bufferTime >= TIMING.bufferNudgeAt && ytPlayer && ytPlayerReady) {
+      if (!state.bufferNudged && state.bufferTime >= TIMING.bufferNudgeAt) {
         state.bufferNudged = true;
-        try { ytPlayer.playVideo(); } catch (_) { }
+        if (state.activeMediaType === 'direct') {
+          safePlayVideo();
+        } else if (ytPlayer && ytPlayerReady) {
+          try { ytPlayer.playVideo(); } catch (_) { }
+        }
       }
       if (state.bufferTime >= TIMING.bufferMaxWait) {
         state.videoBuffering = false;

@@ -1,10 +1,10 @@
 # Cable TV
 
-An interactive single-file monochrome vector retro basement TV & 21-channel rotary cable box — zero build step, native Canvas 2D vector art, synthesized Web Audio, and a persistent YouTube IFrame API player embedded inside the 4:3 CRT screen.
+An interactive single-file retro basement TV & 21-channel rotary cable box — zero build step, native Canvas 2D vector art, synthesized Web Audio, and a hybrid HTML5 MP4 / YouTube player inside the 4:3 CRT screen.
 
 ## Running
 
-YouTube embeds require an `http://` or `https://` origin (opening `index.html` directly via `file://` triggers YouTube Error 153). Play via GitHub Pages or start a local static server from the repository root:
+Play online on GitHub Pages, or start a local static server from the repository root:
 
 ```bash
 python3 -m http.server 8000
@@ -25,4 +25,4 @@ Then open `http://localhost:8000/cable-tv/index.html`.
 
 ## Customizing Channels
 
-Edit the `CHANNELS` array near the top of [index.html](index.html) (`ch: 1..21`). Paste any YouTube video ID or URL (`watch?v=...`, `youtu.be/...`, `embed/...`, including `&t=` start timestamps) into `video`. Add `fit: 'letterbox'` for widescreen films so they letterbox cleanly inside the 4:3 CRT.
+Edit the `CHANNELS` array near the top of [index.html](index.html) (`ch: 1..21`). Paste either a direct `.mp4`/`.webm` stream URL (such as Archive.org for ad-free playback) or any YouTube URL/ID into `video`. Optional properties: `start` (seconds) to begin partway into an episode, and `fit: 'letterbox'` for widescreen films.
