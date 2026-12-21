@@ -7,6 +7,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#000000">
   <meta name="referrer" content="strict-origin-when-cross-origin">
+  <link rel="preconnect" href="https://archive.org">
   <title>Cable TV</title>
   <style>
     @view-transition { navigation: auto; }
@@ -112,12 +113,12 @@
     { ch: 1,  name: 'THE YOUNG ONES',      start: 45, video: 'https://archive.org/download/the-young-ones-s-01-ep-04-bomb/The%20Young%20Ones%20-%20S01EP01%20Demolition.mp4' },
     { ch: 2,  name: 'MARRIED W/ CHILDREN', start: 60, video: 'https://archive.org/download/lime-torrents.lol-married....with.-children.-1987.-complete.-seasons.-1.to.-11.-tvrip.x-264.i-c/Married...%20with%20Children%201987%20Complete%20Seasons%201%20to%2011%20TVRip%20x264%20%5Bi_c%5D/Season%201/Married...%20with%20Children%20-%20S01E01%20-%20Pilot.mp4' },
     { ch: 3,  name: 'THE SIMPSONS',        start: 15, video: 'https://archive.org/download/the-simpsons-some-enchanted-evening-pilot-episode/The%20Simpsons%20-%20Some%20Enchanted%20Evening%20(Pilot%20Episode).mp4' },
-    { ch: 4,  name: 'THE WARRIORS',        start: 15, video: "https://archive.org/download/the-warriors-1979-paramounts-first-video-release-circa-1980/The%20Warriors%201979%20Paramount's%20First%20Video%20Release%2C%20Circa%201980.mp4" },
+    { ch: 4,  name: 'THE WARRIORS',        start: 30, video: "https://archive.org/download/the-warriors-1979-paramounts-first-video-release-circa-1980/The%20Warriors%201979%20Paramount's%20First%20Video%20Release%2C%20Circa%201980.mp4" },
     { ch: 5,  name: 'CREEPSHOW',           start: 8,  video: 'https://archive.org/download/creepshow_202212/CREEPSHOW_NA_4X3FF_SIDE_A4.mp4' },
-    { ch: 6,  name: '21 JUMP STREET',      start: 75, video: "https://archive.org/download/21-jump-street_202404/S1E05%20My%20Future's%20So%20Bright%2C%20I%20Gotta%20Wear%20Shades.mp4" },
+    { ch: 6,  name: '21 JUMP STREET',      start: 10, video: "https://archive.org/download/21-jump-street_202404/S1E05%20My%20Future's%20So%20Bright%2C%20I%20Gotta%20Wear%20Shades.mp4" },
     { ch: 7,  name: 'ARSENIO HALL',        start: 0,  video: 'https://youtu.be/t3n4ToVNyXQ' },
     { ch: 8,  name: 'WEIRD SCIENCE',       start: 0,  video: 'https://archive.org/download/turner_video_1426/1426.ia.mp4' },
-    { ch: 9,  name: 'IN LIVING COLOR',     start: 65, video: 'https://archive.org/download/in-living-color-season-one/In%20Living%20Color%20S01E01.mp4' },
+    { ch: 9,  name: 'IN LIVING COLOR',     start: 1,  video: 'https://archive.org/download/in-living-color-season-one/In%20Living%20Color%20S01E01.mp4' },
     { ch: 10, name: 'MONTY PYTHON',        start: 45, video: 'https://archive.org/download/monty-python-flying-circus-S01E05-cc-woc-1995-08/monty-python-flying-circus-S01E05-cc-woc-1995-08.mp4' },
     { ch: 11, name: 'BEAVIS & BUTT-HEAD',  start: 12, video: 'https://archive.org/download/youtube-eje-KaSjAZk/NA-The%20Ultimate%20Beavis%20%26%20Butt-head%20Collection%20%EF%BD%9C%20Letterman-eje-KaSjAZk-1080p.mp4' },
     { ch: 12, name: 'BOB ROSS',            start: 75, video: 'https://archive.org/download/the-joy-painting-almost-hd/The%20Joy%20of%20Painting%20-%20S01E09%20-%20Seascape%20(Season%201%20Episode%209).mp4' },
@@ -128,7 +129,7 @@
     { ch: 17, name: 'COME ON EILEEN',      start: 0,  video: 'https://archive.org/download/DexysMidnightRunnersComeOnEileenOriginalPromoRestored1982HD/Dexys%20Midnight%20Runners%20-%20Come%20On%20Eileen%20(Original%20Promo%20Restored)%20(1982)%20(HD).mp4' },
     { ch: 18, name: 'THE BANGLES',         start: 0,  video: 'https://archive.org/download/Bangles_Walk_Like_An_Egyptian/Bangles_Walk_Like_An_Egyptian.mp4' },
     { ch: 19, name: 'A-HA',                start: 0,  video: 'https://archive.org/download/9lines-AHaTakeOnMe172/9lines-AHaTakeOnMe172_512kb.mp4' },
-    { ch: 20, name: 'MTV 1985',            start: 10, video: 'https://archive.org/download/vts-01-1_20201014_1941/1985-12-31%20(Top%20100%20Countdown)/Disc%2001/VTS_01_5.mp4' },
+    { ch: 20, name: 'MTV 1985',            start: 1,  video: 'https://archive.org/download/vts-01-1_20201014_1941/1985-12-31%20(Top%20100%20Countdown)/Disc%2001/VTS_01_5.mp4' },
     { ch: 21, name: 'APOLLO',              start: 30, video: 'https://archive.org/download/ItSShowtimeAtTheApolloClipDecember191987/It_s-Showtime-At-The-Apollo-clip-_December-19_-1987_.mp4' }
   ];
 
@@ -522,8 +523,11 @@
   });
 
   // ---- Channel, Volume & Power Actions (Hybrid MP4 + YouTube Player) ------
+  // Keeps a 3-slot <video> ring buffer (prev / current / next) so adjacent channel flips start almost instantly.
 
-  let videoEl = null;
+  const videoPool = new Map();
+  let activeVideoEl = null;
+  let prewarmTimer = 0;
   let mediaToken = 0;
   let ytWrap = null;
   let ytApiLoaded = false;
@@ -542,6 +546,14 @@
     return !state.userInteracted || audio.isMuted() || state.volume === 0;
   }
 
+  function wrapChannel(ch) {
+    return ((ch - 1) % 21 + 21) % 21 + 1;
+  }
+
+  function buildDirectSrc(url, startSec) {
+    return startSec > 0 ? `${url}#t=${startSec}` : url;
+  }
+
   function suppressCaptions(player) {
     const p = player || ytPlayer;
     if (!p) return;
@@ -552,10 +564,10 @@
 
   function syncMediaVolume() {
     const muted = shouldMuteMedia();
-    if (videoEl) {
+    if (activeVideoEl) {
       try {
-        videoEl.muted = muted;
-        videoEl.volume = state.volume / 10;
+        activeVideoEl.muted = muted;
+        activeVideoEl.volume = state.volume / 10;
       } catch (_) { }
     }
     if (ytPlayer && ytPlayerReady) {
@@ -571,17 +583,18 @@
   }
 
   function safePlayVideo() {
-    if (!videoEl || state.activeMediaType !== 'direct' || !state.power) return;
+    const v = activeVideoEl;
+    if (!v || state.activeMediaType !== 'direct' || !state.power) return;
     syncMediaVolume();
     try {
-      const p = videoEl.play();
+      const p = v.play();
       if (p && typeof p.catch === 'function') {
         p.catch(() => {
           // If the browser blocks unmuted autoplay, fall back to muted playback so video still runs
-          if (videoEl && !videoEl.muted) {
-            videoEl.muted = true;
+          if (v === activeVideoEl && !v.muted) {
+            v.muted = true;
             try {
-              const p2 = videoEl.play();
+              const p2 = v.play();
               if (p2 && typeof p2.catch === 'function') p2.catch(() => { });
             } catch (_) { }
           }
@@ -590,54 +603,110 @@
     } catch (_) { }
   }
 
-  function ensureVideoElement() {
-    if (videoEl) return videoEl;
-    videoEl = document.createElement('video');
-    videoEl.playsInline = true;
-    videoEl.setAttribute('playsinline', '');
-    videoEl.setAttribute('webkit-playsinline', '');
-    videoEl.autoplay = true;
-    videoEl.loop = true;
-    videoEl.muted = true;
-    videoEl.preload = 'auto';
+  function pauseAndHideVideo(v) {
+    if (!v) return;
+    try { v.muted = true; v.pause(); } catch (_) { }
+    v.style.display = 'none';
+  }
 
-    videoEl.addEventListener('loadedmetadata', () => {
-      if (videoEl._token !== mediaToken || state.activeMediaType !== 'direct') return;
-      const startSec = videoEl._startSec || 0;
-      const dur = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
-      if (startSec > 0 && dur > 20) {
-        try { videoEl.currentTime = Math.min(startSec, Math.max(0, dur - 15)); } catch (_) { }
+  function disposeVideo(v) {
+    if (!v) return;
+    pauseAndHideVideo(v);
+    v.removeAttribute('src');
+    try { v.load(); } catch (_) { }
+    v.remove();
+  }
+
+  function pruneVideoPool(keepSet) {
+    for (const [ch, v] of videoPool.entries()) {
+      if (!keepSet.has(ch) || (v._errored && v !== activeVideoEl)) {
+        if (v === activeVideoEl) activeVideoEl = null;
+        disposeVideo(v);
+        videoPool.delete(ch);
       }
-      safePlayVideo();
+    }
+  }
+
+  function pauseAllDirectVideos() {
+    if (prewarmTimer) { clearTimeout(prewarmTimer); prewarmTimer = 0; }
+    for (const v of videoPool.values()) pauseAndHideVideo(v);
+    activeVideoEl = null;
+  }
+
+  function createPooledVideo(ch, url, startSec) {
+    const v = document.createElement('video');
+    v.playsInline = true;
+    v.setAttribute('playsinline', '');
+    v.setAttribute('webkit-playsinline', '');
+    v.loop = true;
+    v.muted = true;
+    v.preload = 'auto';
+    v.style.display = 'none';
+    v._ch = ch;
+    v._startSec = startSec;
+    v._seeked = false;
+    v._errored = false;
+
+    v.addEventListener('loadedmetadata', () => {
+      if (!v._seeked) {
+        v._seeked = true;
+        const dur = Number.isFinite(v.duration) ? v.duration : 0;
+        if (startSec > 0 && dur > 20 && Math.abs((v.currentTime || 0) - startSec) > 3) {
+          try { v.currentTime = Math.min(startSec, Math.max(0, dur - 15)); } catch (_) { }
+        }
+      }
+      if (v === activeVideoEl && state.activeMediaType === 'direct' && state.power) {
+        safePlayVideo();
+      }
     });
 
-    videoEl.addEventListener('playing', () => {
-      if (videoEl._token !== mediaToken || state.activeMediaType !== 'direct') return;
+    v.addEventListener('playing', () => {
+      if (v !== activeVideoEl || state.activeMediaType !== 'direct') {
+        pauseAndHideVideo(v);
+        return;
+      }
       if (state.videoBuffering) {
         state.videoBuffering = false;
         state.staticTime = Math.max(state.staticTime, TIMING.staticPostPlay);
         state.overlayDirty = true;
       }
+      schedulePrewarmNeighbors(200);
     });
 
-    videoEl.addEventListener('error', () => {
-      if (!videoEl.getAttribute('src') || videoEl._token !== mediaToken || state.activeMediaType !== 'direct') return;
-      state.videoBuffering = false;
-      state.videoError = true;
-      crtViewport.style.display = 'none';
-      state.overlayDirty = true;
+    v.addEventListener('error', () => {
+      if (!v.getAttribute('src')) return;
+      v._errored = true;
+      if (v === activeVideoEl && state.activeMediaType === 'direct') {
+        state.videoBuffering = false;
+        state.videoError = true;
+        crtViewport.style.display = 'none';
+        state.overlayDirty = true;
+      }
     });
 
-    crtViewport.appendChild(videoEl);
-    return videoEl;
+    crtViewport.appendChild(v);
+    v.src = buildDirectSrc(url, startSec);
+    try { v.load(); } catch (_) { }
+    return v;
   }
 
-  function stopDirectVideo() {
-    if (!videoEl) return;
-    try { videoEl.pause(); } catch (_) { }
-    videoEl.removeAttribute('src');
-    try { videoEl.load(); } catch (_) { }
-    videoEl.style.display = 'none';
+  function schedulePrewarmNeighbors(delayMs) {
+    if (prewarmTimer) clearTimeout(prewarmTimer);
+    prewarmTimer = setTimeout(() => {
+      prewarmTimer = 0;
+      if (!state.power || isQuitting) return;
+      const nextCh = wrapChannel(state.channel + 1);
+      const prevCh = wrapChannel(state.channel - 1);
+      pruneVideoPool(new Set([prevCh, state.channel, nextCh]));
+      for (const ch of [nextCh, prevCh]) {
+        if (videoPool.has(ch)) continue;
+        const entry = CHANNELS[ch - 1];
+        const rawUrl = (entry.video || '').trim();
+        if (!isDirectVideoUrl(rawUrl)) continue;
+        const startSec = Number.isFinite(entry.start) ? entry.start : 0;
+        videoPool.set(ch, createPooledVideo(ch, rawUrl, startSec));
+      }
+    }, delayMs);
   }
 
   function stopYouTubeVideo() {
@@ -816,7 +885,7 @@
       state.videoBuffering = false;
       state.bufferTime = 0;
       state.bufferNudged = false;
-      stopDirectVideo();
+      pauseAllDirectVideos();
       stopYouTubeVideo();
       crtViewport.style.display = 'none';
       return;
@@ -826,23 +895,39 @@
     state.videoBuffering = true;
     state.bufferTime = 0;
     state.bufferNudged = false;
+    if (prewarmTimer) { clearTimeout(prewarmTimer); prewarmTimer = 0; }
+
+    const keepChs = new Set([wrapChannel(state.channel - 1), state.channel, wrapChannel(state.channel + 1)]);
 
     if (mediaType === 'direct') {
       stopYouTubeVideo();
-      const v = ensureVideoElement();
-      v._token = mediaToken;
-      v._startSec = startSec;
+      if (activeVideoEl && activeVideoEl._ch !== state.channel) {
+        pauseAndHideVideo(activeVideoEl);
+      }
+      pruneVideoPool(keepChs);
+
+      let v = videoPool.get(state.channel);
+      if (v && v._errored) {
+        disposeVideo(v);
+        videoPool.delete(state.channel);
+        v = null;
+      }
+      if (!v) {
+        v = createPooledVideo(state.channel, mediaKey, startSec);
+        videoPool.set(state.channel, v);
+      }
+
+      activeVideoEl = v;
       v.style.display = 'block';
       crtViewport.style.display = 'block';
       syncMediaVolume();
-      v.src = mediaKey;
-      try { v.load(); } catch (_) { }
-      safePlayVideo();
+      if (v.readyState >= 1) safePlayVideo();
       focusScene();
       return;
     }
 
-    stopDirectVideo();
+    pauseAllDirectVideos();
+    pruneVideoPool(keepChs);
     ensureYouTubeApi();
     if (ytPlayer) {
       playOnExistingPlayer(mediaKey, startSec);
@@ -851,6 +936,7 @@
     } else {
       pendingVideo = { videoId: mediaKey, startSeconds: startSec };
     }
+    schedulePrewarmNeighbors(600);
   }
 
   function setChannel(nextCh) {
@@ -2155,9 +2241,7 @@
     isQuitting = true;
     clearDigitBuffer();
     try { sessionStorage.setItem('gwdc_returning', '1'); } catch (_) { }
-    if (videoEl) {
-      try { videoEl.muted = true; videoEl.pause(); } catch (_) { }
-    }
+    pauseAllDirectVideos();
     if (ytPlayer && ytPlayerReady) {
       try { ytPlayer.mute(); } catch (_) { }
       try { ytPlayer.pauseVideo(); } catch (_) { }
