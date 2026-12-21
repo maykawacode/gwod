@@ -110,7 +110,7 @@
   // Optional: `start` (seconds) skips opening slates; `fit: 'letterbox'` preserves widescreen aspect ratio.
 
   const CHANNELS = [
-    { ch: 1,  name: 'THE YOUNG ONES',      start: 45, video: 'https://archive.org/download/the-young-ones-s-01-ep-04-bomb/The%20Young%20Ones%20-%20S01EP01%20Demolition.mp4' },
+    { ch: 1,  name: 'THE YOUNG ONES',      start: 2,  video: 'https://archive.org/download/the-young-ones-s-01-ep-04-bomb/The%20Young%20Ones%20-%20S01EP03%20Boring.MP4' },
     { ch: 2,  name: 'MARRIED W/ CHILDREN', start: 60, video: 'https://archive.org/download/lime-torrents.lol-married....with.-children.-1987.-complete.-seasons.-1.to.-11.-tvrip.x-264.i-c/Married...%20with%20Children%201987%20Complete%20Seasons%201%20to%2011%20TVRip%20x264%20%5Bi_c%5D/Season%201/Married...%20with%20Children%20-%20S01E01%20-%20Pilot.mp4' },
     { ch: 3,  name: 'THE SIMPSONS',        start: 15, video: 'https://archive.org/download/the-simpsons-some-enchanted-evening-pilot-episode/The%20Simpsons%20-%20Some%20Enchanted%20Evening%20(Pilot%20Episode).mp4' },
     { ch: 4,  name: 'THE WARRIORS',        start: 0,  video: 'https://archive.org/download/warriors_202109/Warriors.ia.mp4' },
@@ -651,7 +651,7 @@
       if (!v._seeked) {
         v._seeked = true;
         const dur = Number.isFinite(v.duration) ? v.duration : 0;
-        if (startSec > 0 && dur > 20 && Math.abs((v.currentTime || 0) - startSec) > 3) {
+        if (startSec > 0 && dur > 20 && Math.abs((v.currentTime || 0) - startSec) > 0.5) {
           try { v.currentTime = Math.min(startSec, Math.max(0, dur - 15)); } catch (_) { }
         }
       }
