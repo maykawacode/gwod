@@ -221,7 +221,10 @@
     introElapsed: 0,
     introMode: 'full',
     inGame: false,
+    closingGame: false,
     gameFrame: null,
+    launchTimer: 0,
+    revealTimer: 0,
     giftPhase: 'done', // 'wrapped' | 'tearing' | 'done'
     giftHover: false,
     giftTearElapsed: 0,
@@ -252,11 +255,31 @@
     }
   }
 
+  function safeFocus(el) {
+    if (!el || typeof el.focus !== 'function') return;
+    try { el.focus({ preventScroll: true }); }
+    catch { try { el.focus(); } catch { /* ignore */ } }
+  }
+
+  function safeAudioCall(ac, method) {
+    if (!ac || typeof ac[method] !== 'function') return;
+    try {
+      const p = ac[method]();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch { /* ignore browser audio restrictions */ }
+  }
+
+  function releaseGiftCache() {
+    giftCanvas.width = 1;
+    giftCanvas.height = 1;
+    state.giftDirty = false;
+    state.giftScraps = [];
+  }
+
   function focusGameFrame(frame) {
     try {
       if (frame.contentWindow) frame.contentWindow.focus();
-      const inner = frame.contentDocument && frame.contentDocument.querySelector('canvas');
-      if (inner) inner.focus({ preventScroll: true });
+      safeFocus(frame.contentDocument && frame.contentDocument.querySelector('canvas'));
     } catch { /* ignore cross-origin/file:// focus restrictions */ }
   }
 
@@ -264,15 +287,18 @@
   function launchGame(href) {
     if (state.inGame) return;
     state.inGame = true;
+    state.closingGame = false;
     state.pointerInRoom = false;
     state.hoveredId = null;
     state.selectedIdx = -1;
     canvas.style.cursor = 'default';
+    fadeOutSleighBells(0.25);
 
     veil.style.pointerEvents = 'all';
     requestAnimationFrame(() => { veil.style.opacity = '1'; });
 
-    setTimeout(() => {
+    state.launchTimer = setTimeout(() => {
+      state.launchTimer = 0;
       if (!state.inGame) return;
       stopLoop();
 
@@ -285,6 +311,7 @@
       const revealGame = () => {
         if (revealed || state.gameFrame !== frame) return;
         revealed = true;
+        if (state.revealTimer) { clearTimeout(state.revealTimer); state.revealTimer = 0; }
         requestAnimationFrame(() => requestAnimationFrame(() => {
           if (state.gameFrame !== frame) return;
           focusGameFrame(frame);
@@ -294,7 +321,7 @@
       };
 
       frame.addEventListener('load', revealGame, { once: true });
-      setTimeout(revealGame, 1200);
+      state.revealTimer = setTimeout(revealGame, 1200);
       frame.src = href;
       document.body.appendChild(frame);
       state.gameFrame = frame;
@@ -303,8 +330,12 @@
 
   function closeGame() {
     if (!state.inGame) return;
+    if (state.launchTimer) { clearTimeout(state.launchTimer); state.launchTimer = 0; }
+    if (state.revealTimer) { clearTimeout(state.revealTimer); state.revealTimer = 0; }
+
     // Paint pure #000 on the basement canvas BEFORE removing the blacked-out game iframe (zero white flash)
     state.giftPhase = 'done';
+    state.closingGame = false;
     resetIntro(true);
     state.revealAlpha = 0;
     draw();
@@ -316,7 +347,7 @@
     state.inGame = false;
     veil.style.opacity = '0';
     veil.style.pointerEvents = 'none';
-    canvas.focus({ preventScroll: true });
+    safeFocus(canvas);
     startLoop();
   }
 
@@ -344,7 +375,7 @@
     canvas.style.height = `${state.viewH}px`;
     ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
     state.roomDirty = true;
-    state.giftDirty = true;
+    if (state.giftPhase !== 'done') state.giftDirty = true;
   }
 
   // =========================================================================
@@ -1650,25 +1681,23 @@
   // ---- Shared Holiday Audio: Musical Christmas Sleigh Bells + Paper Tear ----
 
   // Full 16-bar "Jingle Bells" chorus in warm C major: [melodyHz, harmonyHz, beats, bellShake]
-  const JINGLE_SCORE = [
+  const JINGLE_A = [
     [659.25, 261.63, 1.0, 0.7], [659.25, 0, 1.0, 0.5], [659.25, 392.00, 2.0, 0.9],
     [659.25, 261.63, 1.0, 0.7], [659.25, 0, 1.0, 0.5], [659.25, 392.00, 2.0, 0.9],
     [659.25, 261.63, 1.0, 0.8], [783.99, 0, 1.0, 0.6], [523.25, 329.63, 1.5, 0.85], [587.33, 0, 0.5, 0.4],
     [659.25, 261.63, 4.0, 1.0],
     [698.46, 349.23, 1.0, 0.75], [698.46, 0, 1.0, 0.55], [698.46, 440.00, 1.5, 0.85], [698.46, 0, 0.5, 0.4],
-    [698.46, 261.63, 1.0, 0.75], [659.25, 0, 1.0, 0.55], [659.25, 392.00, 1.0, 0.75], [659.25, 0, 0.5, 0.4], [659.25, 0, 0.5, 0.4],
+    [698.46, 261.63, 1.0, 0.75], [659.25, 0, 1.0, 0.55], [659.25, 392.00, 1.0, 0.75], [659.25, 0, 0.5, 0.4], [659.25, 0, 0.5, 0.4]
+  ];
+  const JINGLE_SCORE = [
+    ...JINGLE_A,
     [659.25, 293.66, 1.0, 0.75], [587.33, 0, 1.0, 0.55], [587.33, 392.00, 1.0, 0.75], [659.25, 0, 1.0, 0.55],
     [587.33, 392.00, 2.0, 0.85], [783.99, 392.00, 2.0, 0.95],
-    [659.25, 261.63, 1.0, 0.7], [659.25, 0, 1.0, 0.5], [659.25, 392.00, 2.0, 0.9],
-    [659.25, 261.63, 1.0, 0.7], [659.25, 0, 1.0, 0.5], [659.25, 392.00, 2.0, 0.9],
-    [659.25, 261.63, 1.0, 0.8], [783.99, 0, 1.0, 0.6], [523.25, 329.63, 1.5, 0.85], [587.33, 0, 0.5, 0.4],
-    [659.25, 261.63, 4.0, 1.0],
-    [698.46, 349.23, 1.0, 0.75], [698.46, 0, 1.0, 0.55], [698.46, 440.00, 1.5, 0.85], [698.46, 0, 0.5, 0.4],
-    [698.46, 261.63, 1.0, 0.75], [659.25, 0, 1.0, 0.55], [659.25, 392.00, 1.0, 0.75], [659.25, 0, 0.5, 0.4], [659.25, 0, 0.5, 0.4],
+    ...JINGLE_A,
     [783.99, 392.00, 1.0, 0.85], [783.99, 0, 1.0, 0.6], [698.46, 293.66, 1.0, 0.75], [587.33, 392.00, 1.0, 0.65],
     [523.25, 261.63, 4.0, 1.0]
   ];
-  const JINGLE_BEAT_MS = 460; // cozy ~130 BPM holiday music-box tempo
+  const JINGLE_BEAT_MS = 460;
   const bells = { ac: null, master: null, noiseBuf: null, timer: 0, step: 0, fading: false };
 
   function ensureGiftAudio() {
@@ -1681,13 +1710,12 @@
         bells.master.gain.setValueAtTime(0.09, bells.ac.currentTime);
         bells.master.connect(bells.ac.destination);
 
-        // Pre-bake a short noise buffer for soft brushed sleigh-bell shimmer
         const len = Math.floor(bells.ac.sampleRate * 0.14);
         bells.noiseBuf = bells.ac.createBuffer(1, len, bells.ac.sampleRate);
         const d = bells.noiseBuf.getChannelData(0);
         for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
       }
-      if (bells.ac.state === 'suspended') bells.ac.resume().catch(() => {});
+      if (bells.ac.state === 'suspended') safeAudioCall(bells.ac, 'resume');
       return bells.ac;
     } catch {
       return null;
@@ -1780,7 +1808,8 @@
       const closing = bells.ac;
       bells.ac = null;
       bells.master = null;
-      setTimeout(() => { closing.close().catch(() => {}); }, Math.round((fadeSec + 0.25) * 1000));
+      bells.noiseBuf = null;
+      setTimeout(() => safeAudioCall(closing, 'close'), Math.round((fadeSec + 0.25) * 1000));
     } catch { /* ignore */ }
   }
 
@@ -1874,6 +1903,188 @@
     } catch { /* ignore if browser blocks audio */ }
   }
 
+  // ---- Static Gift-Wrap Artwork (Plaid Paper, Ribbons, Labels & Bow) ----
+
+  function drawGiftPlaid(c, x, y, w, h, cx, cy, su) {
+    const rng = makeRng(1225);
+    drawBox(c, x, y, w, h, linGrad(c, x, y, x + w, y + h, [
+      [0, '#234436'], [0.48, '#1a3529'], [1, '#10221a']
+    ]));
+
+    const step = 56;
+    for (let px = x - 16; px < x + w + step; px += step) {
+      drawBox(c, px, y, 18, h, 'rgba(116, 36, 32, 0.44)');
+      drawBox(c, px + 24, y, 11, h, 'rgba(10, 22, 16, 0.42)');
+      drawBox(c, px + 8, y, 1.6, h, 'rgba(186, 156, 82, 0.36)');
+    }
+    for (let py = y - 14; py < y + h + step; py += step) {
+      drawBox(c, x, py, w, 18, 'rgba(116, 36, 32, 0.38)');
+      drawBox(c, x, py + 24, w, 11, 'rgba(10, 22, 16, 0.36)');
+      drawBox(c, x, py + 8, w, 1.6, 'rgba(186, 156, 82, 0.34)');
+    }
+
+    for (let i = 0; i < 280; i++) {
+      const gx = x + rng() * w, gy = y + rng() * h;
+      c.fillStyle = rng() > 0.5
+        ? `rgba(224, 214, 192, ${(0.03 + rng() * 0.04).toFixed(3)})`
+        : `rgba(8, 12, 10, ${(0.06 + rng() * 0.06).toFixed(3)})`;
+      c.fillRect(gx, gy, 1.8 + rng() * 3.5, 1.2 + rng() * 1.8);
+    }
+
+    // Fold overlap seam, matte tape strips & overhead lighting falloff
+    c.strokeStyle = 'rgba(8, 12, 10, 0.34)';
+    c.lineWidth = 1.2 * su;
+    c.beginPath();
+    c.moveTo(x, cy + 84); c.lineTo(x + w, cy + 84);
+    c.stroke();
+    drawBox(c, x + 112, cy + 76, 36, 16, 'rgba(226, 218, 196, 0.14)');
+    drawBox(c, x + w - 160, cy + 76, 36, 16, 'rgba(226, 218, 196, 0.14)');
+    drawBox(c, x, y, w, h, radGrad(c, cx - 50, cy - 42, 40, cx, cy, w * 0.62, [
+      [0, 'rgba(235, 220, 186, 0.11)'], [0.6, 'rgba(0, 0, 0, 0.04)'], [1, 'rgba(0, 0, 0, 0.42)']
+    ]));
+  }
+
+  function drawGiftLabels(c, cx, cy, rx, ry, su) {
+    // 1. Vintage amber parcel handling warning sticker
+    const wx = cx + 164, wy = cy + 138, ww = 298, wh = 114;
+    c.save();
+    c.translate(wx, wy);
+    c.rotate(0.032);
+    drawBox(c, -ww / 2 + 3.5, -wh / 2 + 4.5, ww, wh, 'rgba(6, 4, 2, 0.52)');
+    drawBox(c, -ww / 2, -wh / 2, ww, wh, linGrad(c, -ww / 2, -wh / 2, ww / 2, wh / 2, [
+      [0, '#cca44e'], [0.55, '#bd933f'], [1, '#a67d30']
+    ]), '#261d12', 1.8 * su);
+    drawBox(c, -ww / 2 + 5, -wh / 2 + 5, ww - 10, wh - 10, null, 'rgba(34, 24, 14, 0.65)', 1.0 * su);
+    drawBox(c, -ww / 2 + 5, -wh / 2 + 5, ww - 10, 29, '#231b12');
+
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillStyle = '#d9b25c';
+    c.font = `bold 14.5px ${MONO_FONT}`;
+    c.fillText('▲  HANDLING WARNING  ▲', 0, -wh / 2 + 20);
+    c.fillStyle = '#1c150e';
+    c.font = `bold 14.2px ${MONO_FONT}`;
+    c.fillText('FOR BEST EXPERIENCE', 0, 2);
+    c.font = `bold 15.6px ${MONO_FONT}`;
+    c.fillText('UNWRAP ON A PC OR COMPUTER', 0, 24);
+    c.fillStyle = 'rgba(28, 21, 14, 0.72)';
+    c.font = `bold 11.2px ${MONO_FONT}`;
+    c.fillText('(KEYBOARD CONTROLS)', 0, 43);
+    c.restore();
+
+    // 2. Twine-tied handwritten kraft gift tag
+    const tx = cx + 126, ty = cy - 118, tw = 236, th = 102;
+    c.strokeStyle = 'rgba(186, 168, 134, 0.72)';
+    c.lineWidth = 1.8 * su;
+    c.beginPath();
+    c.moveTo(rx + 12, ry - 6);
+    c.quadraticCurveTo(rx + 68, ry - 76, tx - tw / 2 + 18, ty + 8);
+    c.stroke();
+
+    c.save();
+    c.translate(tx, ty);
+    c.rotate(-0.10);
+    const tagPoly = [
+      [-tw / 2 + 20, -th / 2], [tw / 2, -th / 2], [tw / 2, th / 2],
+      [-tw / 2 + 20, th / 2], [-tw / 2, 16], [-tw / 2, -16]
+    ];
+    c.fillStyle = 'rgba(6, 4, 2, 0.54)';
+    tracePoly(c, tagPoly, 4, 5);
+    c.fill();
+    c.fillStyle = linGrad(c, -tw / 2, -th / 2, tw / 2, th / 2, [[0, '#cfc1a4'], [0.6, '#bfb091'], [1, '#aa9a7a']]);
+    c.strokeStyle = '#4c402e';
+    c.lineWidth = 1.3 * su;
+    tracePoly(c, tagPoly);
+    c.fill();
+    c.stroke();
+
+    drawCircle(c, -tw / 2 + 19, 0, 7.2, '#7d6b4e', '#4c402e', 1.2 * su);
+    drawCircle(c, -tw / 2 + 19, 0, 3.6, '#1a2f25');
+
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillStyle = 'rgba(42, 34, 26, 0.65)';
+    c.font = `italic 13px ${SERIF_FONT}`;
+    c.fillText('To:', 10, -26);
+    c.fillStyle = '#241c15';
+    c.font = `bold 15.8px ${MONO_FONT}`;
+    c.fillText('GUYS WITHOUT', 10, -3);
+    c.fillText('DATES CLUB', 10, 18);
+    c.fillStyle = 'rgba(118, 34, 30, 0.85)';
+    c.font = `italic 12.2px ${SERIF_FONT}`;
+    c.fillText('— click to unwrap —', 10, 38);
+    c.restore();
+  }
+
+  function drawGiftRibbonsAndBow(c, x, y, w, h, rx, ry, su) {
+    const rw = 48;
+    const satinStops = [[0, '#4f1512'], [0.22, '#7d2420'], [0.5, '#922e28'], [0.78, '#731f1b'], [1, '#461210']];
+
+    drawBox(c, rx - rw / 2 + 4, y, rw + 3, h, 'rgba(6, 4, 3, 0.48)');
+    drawBox(c, x, ry - rw / 2 + 5, w, rw + 3, 'rgba(6, 4, 3, 0.48)');
+    drawBox(c, rx - rw / 2, y, rw, h, linGrad(c, rx - rw / 2, 0, rx + rw / 2, 0, satinStops));
+    drawBox(c, x, ry - rw / 2, w, rw, linGrad(c, 0, ry - rw / 2, 0, ry + rw / 2, satinStops));
+
+    c.strokeStyle = 'rgba(202, 174, 102, 0.42)';
+    c.lineWidth = 1.1 * su;
+    c.beginPath();
+    c.moveTo(rx - rw / 2 + 4, y); c.lineTo(rx - rw / 2 + 4, y + h);
+    c.moveTo(rx + rw / 2 - 4, y); c.lineTo(rx + rw / 2 - 4, y + h);
+    c.moveTo(x, ry - rw / 2 + 4); c.lineTo(x + w, ry - rw / 2 + 4);
+    c.moveTo(x, ry + rw / 2 - 4); c.lineTo(x + w, ry + rw / 2 - 4);
+    c.stroke();
+
+    // Draw labels below the bow knot so the bow sits naturally on top of the twine
+    drawGiftLabels(c, x + w / 2, y + h / 2, rx, ry, su);
+
+    // Top-down tied satin bow
+    c.save();
+    c.translate(rx, ry);
+    for (const [ang, len] of [[0.78, 106], [2.32, 94]]) {
+      c.save();
+      c.rotate(ang);
+      c.fillStyle = 'rgba(6, 4, 3, 0.45)';
+      tracePoly(c, [[3, -12], [len + 4, -16], [len - 13, 3], [len + 4, 20], [3, 16]]);
+      c.fill();
+      c.fillStyle = linGrad(c, 0, -14, len, 14, [[0, '#6a1b17'], [0.55, '#8e2b25'], [1, '#581613']]);
+      c.strokeStyle = '#3b0e0c';
+      c.lineWidth = 1.1 * su;
+      tracePoly(c, [[0, -13], [len, -17], [len - 16, 0], [len, 17], [0, 13]]);
+      c.fill();
+      c.stroke();
+      c.restore();
+    }
+
+    for (const [ang, lx, ly] of [[-2.42, 78, 35], [-0.72, 82, 37], [2.42, 76, 33], [0.68, 72, 32]]) {
+      c.save();
+      c.rotate(ang);
+      c.fillStyle = 'rgba(6, 4, 3, 0.48)';
+      c.beginPath();
+      c.ellipse(lx * 0.56 + 4, 5, lx * 0.52, ly * 0.52, 0, 0, TAU);
+      c.fill();
+      c.fillStyle = linGrad(c, 0, -ly / 2, lx, ly / 2, [[0, '#5a1613'], [0.45, '#962f29'], [1, '#681b17']]);
+      c.strokeStyle = '#3c0f0d';
+      c.lineWidth = 1.2 * su;
+      c.beginPath();
+      c.moveTo(0, 0);
+      c.bezierCurveTo(lx * 0.35, -ly, lx, -ly * 0.72, lx, 0);
+      c.bezierCurveTo(lx, ly * 0.72, lx * 0.35, ly, 0, 0);
+      c.fill();
+      c.stroke();
+      c.fillStyle = 'rgba(26, 6, 5, 0.55)';
+      c.beginPath();
+      c.ellipse(lx * 0.52, 0, lx * 0.28, ly * 0.22, 0, 0, TAU);
+      c.fill();
+      c.restore();
+    }
+
+    drawCircle(c, 3, 4, 21.5, 'rgba(6, 4, 3, 0.50)');
+    drawCircle(c, 0, 0, 20.5, radGrad(c, -4, -4, 3, 0, 0, 21, [
+      [0, '#a63831'], [0.55, '#7e221d'], [1, '#47110e']
+    ]), '#340c0a', 1.3 * su);
+    c.restore();
+  }
+
   function ensureGiftCache() {
     if (!state.giftDirty) return;
     state.giftDirty = false;
@@ -1887,223 +2098,21 @@
     const su = 1 / worldScale;
     const { cx, cy, w, h } = GIFT_BOX;
     const x = cx - w / 2, y = cy - h / 2;
-    const rng = makeRng(1225);
 
     gctx.save();
     gctx.translate(worldOffsetX, worldOffsetY);
     gctx.scale(worldScale, worldScale);
 
-    // Soft grounded outer cast shadow melting into the black abyss
     drawSoftBlotch(gctx, cx + 10, cy + 18, w * 0.56, h * 0.56, 0, 12, 10, 8, 0.72);
     drawBox(gctx, x + 9, y + 12, w, h, 'rgba(4, 3, 2, 0.78)');
 
-    // Base wrapped parcel box
     gctx.save();
     roundedRectPath(gctx, x, y, w, h, 8);
     gctx.clip();
-
-    // Vintage 80s/90s muted dark-pine tartan plaid wrapping paper
-    drawBox(gctx, x, y, w, h, linGrad(gctx, x, y, x + w, y + h, [
-      [0, '#234436'], [0.48, '#1a3529'], [1, '#10221a']
-    ]));
-
-    // Woven tartan plaid bands (muted cranberry + deep forest + antique gold hairlines)
-    const step = 56;
-    for (let px = x - 16; px < x + w + step; px += step) {
-      drawBox(gctx, px, y, 18, h, 'rgba(116, 36, 32, 0.44)');
-      drawBox(gctx, px + 24, y, 11, h, 'rgba(10, 22, 16, 0.42)');
-      drawBox(gctx, px + 8, y, 1.6, h, 'rgba(186, 156, 82, 0.36)');
-    }
-    for (let py = y - 14; py < y + h + step; py += step) {
-      drawBox(gctx, x, py, w, 18, 'rgba(116, 36, 32, 0.38)');
-      drawBox(gctx, x, py + 24, w, 11, 'rgba(10, 22, 16, 0.36)');
-      drawBox(gctx, x, py + 8, w, 1.6, 'rgba(186, 156, 82, 0.34)');
-    }
-
-    // Subtle diagonal paper-grain texture & hand-folded wrapping paper overlap seam
-    for (let i = 0; i < 280; i++) {
-      const gx = x + rng() * w, gy = y + rng() * h;
-      gctx.fillStyle = rng() > 0.5
-        ? `rgba(224, 214, 192, ${(0.03 + rng() * 0.04).toFixed(3)})`
-        : `rgba(8, 12, 10, ${(0.06 + rng() * 0.06).toFixed(3)})`;
-      gctx.fillRect(gx, gy, 1.8 + rng() * 3.5, 1.2 + rng() * 1.8);
-    }
-
-    // Faint wrapping-paper fold overlap crease & matte scotch tape strips
-    gctx.strokeStyle = 'rgba(8, 12, 10, 0.34)';
-    gctx.lineWidth = 1.2 * su;
-    gctx.beginPath();
-    gctx.moveTo(x, cy + 84); gctx.lineTo(x + w, cy + 84);
-    gctx.stroke();
-    gctx.fillStyle = 'rgba(226, 218, 196, 0.14)';
-    gctx.fillRect(x + 112, cy + 76, 36, 16);
-    gctx.fillRect(x + w - 160, cy + 76, 36, 16);
-
-    // Overhead dim room lighting falloff & dark edge vignette across the box
-    drawBox(gctx, x, y, w, h, radGrad(gctx, cx - 50, cy - 42, 40, cx, cy, w * 0.62, [
-      [0, 'rgba(235, 220, 186, 0.11)'], [0.6, 'rgba(0, 0, 0, 0.04)'], [1, 'rgba(0, 0, 0, 0.42)']
-    ]));
-
-    // ---- Crossing Muted Crimson Satin Ribbons (off-center hand-wrapped look) ----
-    const rx = cx - 88, ry = cy - 36, rw = 48;
-
-    drawBox(gctx, rx - rw / 2 + 4, y, rw + 3, h, 'rgba(6, 4, 3, 0.48)');
-    drawBox(gctx, x, ry - rw / 2 + 5, w, rw + 3, 'rgba(6, 4, 3, 0.48)');
-
-    drawBox(gctx, rx - rw / 2, y, rw, h, linGrad(gctx, rx - rw / 2, 0, rx + rw / 2, 0, [
-      [0, '#4f1512'], [0.22, '#7d2420'], [0.5, '#922e28'], [0.78, '#731f1b'], [1, '#461210']
-    ]));
-    drawBox(gctx, x, ry - rw / 2, w, rw, linGrad(gctx, 0, ry - rw / 2, 0, ry + rw / 2, [
-      [0, '#4f1512'], [0.22, '#7d2420'], [0.5, '#922e28'], [0.78, '#731f1b'], [1, '#461210']
-    ]));
-
-    // Delicate antique-gold woven ribbon edge piping
-    gctx.strokeStyle = 'rgba(202, 174, 102, 0.42)';
-    gctx.lineWidth = 1.1 * su;
-    gctx.beginPath();
-    gctx.moveTo(rx - rw / 2 + 4, y); gctx.lineTo(rx - rw / 2 + 4, y + h);
-    gctx.moveTo(rx + rw / 2 - 4, y); gctx.lineTo(rx + rw / 2 - 4, y + h);
-    gctx.moveTo(x, ry - rw / 2 + 4); gctx.lineTo(x + w, ry - rw / 2 + 4);
-    gctx.moveTo(x, ry + rw / 2 - 4); gctx.lineTo(x + w, ry + rw / 2 - 4);
-    gctx.stroke();
-
-    // ---- Vintage Parcel Warning Sticker (lower-right of package) ----
-    {
-      const wx = cx + 164, wy = cy + 138, ww = 298, wh = 114;
-      gctx.save();
-      gctx.translate(wx, wy);
-      gctx.rotate(0.032);
-
-      drawBox(gctx, -ww / 2 + 3.5, -wh / 2 + 4.5, ww, wh, 'rgba(6, 4, 2, 0.52)');
-      drawBox(gctx, -ww / 2, -wh / 2, ww, wh, linGrad(gctx, -ww / 2, -wh / 2, ww / 2, wh / 2, [
-        [0, '#cca44e'], [0.55, '#bd933f'], [1, '#a67d30']
-      ]), '#261d12', 1.8 * su);
-
-      drawBox(gctx, -ww / 2 + 5, -wh / 2 + 5, ww - 10, wh - 10, null, 'rgba(34, 24, 14, 0.65)', 1.0 * su);
-      drawBox(gctx, -ww / 2 + 5, -wh / 2 + 5, ww - 10, 29, '#231b12');
-
-      gctx.textAlign = 'center';
-      gctx.textBaseline = 'middle';
-      gctx.fillStyle = '#d9b25c';
-      gctx.font = `bold 14.5px ${MONO_FONT}`;
-      gctx.fillText('▲  HANDLING WARNING  ▲', 0, -wh / 2 + 20);
-
-      gctx.fillStyle = '#1c150e';
-      gctx.font = `bold 14.2px ${MONO_FONT}`;
-      gctx.fillText('FOR BEST EXPERIENCE', 0, 2);
-      gctx.font = `bold 15.6px ${MONO_FONT}`;
-      gctx.fillText('UNWRAP ON A PC OR COMPUTER', 0, 24);
-      gctx.fillStyle = 'rgba(28, 21, 14, 0.72)';
-      gctx.font = `bold 11.2px ${MONO_FONT}`;
-      gctx.fillText('(KEYBOARD CONTROLS)', 0, 43);
-      gctx.restore();
-    }
-
-    // ---- Handwritten Kraft Gift Tag Attached to the Bow by Twine ----
-    {
-      const tx = cx + 126, ty = cy - 118, tw = 236, th = 102;
-      gctx.strokeStyle = 'rgba(186, 168, 134, 0.72)';
-      gctx.lineWidth = 1.8 * su;
-      gctx.beginPath();
-      gctx.moveTo(rx + 12, ry - 6);
-      gctx.quadraticCurveTo(rx + 68, ry - 76, tx - tw / 2 + 18, ty + 8);
-      gctx.stroke();
-
-      gctx.save();
-      gctx.translate(tx, ty);
-      gctx.rotate(-0.10);
-
-      const tagPoly = [
-        [-tw / 2 + 20, -th / 2], [tw / 2, -th / 2], [tw / 2, th / 2],
-        [-tw / 2 + 20, th / 2], [-tw / 2, 16], [-tw / 2, -16]
-      ];
-      gctx.fillStyle = 'rgba(6, 4, 2, 0.54)';
-      tracePoly(gctx, tagPoly, 4, 5);
-      gctx.fill();
-
-      gctx.fillStyle = linGrad(gctx, -tw / 2, -th / 2, tw / 2, th / 2, [
-        [0, '#cfc1a4'], [0.6, '#bfb091'], [1, '#aa9a7a']
-      ]);
-      gctx.strokeStyle = '#4c402e';
-      gctx.lineWidth = 1.3 * su;
-      tracePoly(gctx, tagPoly);
-      gctx.fill();
-      gctx.stroke();
-
-      drawCircle(gctx, -tw / 2 + 19, 0, 7.2, '#7d6b4e', '#4c402e', 1.2 * su);
-      drawCircle(gctx, -tw / 2 + 19, 0, 3.6, '#1a2f25');
-
-      gctx.textAlign = 'center';
-      gctx.textBaseline = 'middle';
-      gctx.fillStyle = 'rgba(42, 34, 26, 0.65)';
-      gctx.font = `italic 13px ${SERIF_FONT}`;
-      gctx.fillText('To:', 10, -26);
-      gctx.fillStyle = '#241c15';
-      gctx.font = `bold 15.8px ${MONO_FONT}`;
-      gctx.fillText('GUYS WITHOUT', 10, -3);
-      gctx.fillText('DATES CLUB', 10, 18);
-      gctx.fillStyle = 'rgba(118, 34, 30, 0.85)';
-      gctx.font = `italic 12.2px ${SERIF_FONT}`;
-      gctx.fillText('— click to unwrap —', 10, 38);
-      gctx.restore();
-    }
-
-    // ---- Top-Down Tied Satin Bow at the Ribbon Intersection ----
-    {
-      gctx.save();
-      gctx.translate(rx, ry);
-
-      for (const [ang, len] of [[0.78, 106], [2.32, 94]]) {
-        gctx.save();
-        gctx.rotate(ang);
-        gctx.fillStyle = 'rgba(6, 4, 3, 0.45)';
-        tracePoly(gctx, [[3, -12], [len + 4, -16], [len - 13, 3], [len + 4, 20], [3, 16]]);
-        gctx.fill();
-        gctx.fillStyle = linGrad(gctx, 0, -14, len, 14, [[0, '#6a1b17'], [0.55, '#8e2b25'], [1, '#581613']]);
-        gctx.strokeStyle = '#3b0e0c';
-        gctx.lineWidth = 1.1 * su;
-        tracePoly(gctx, [[0, -13], [len, -17], [len - 16, 0], [len, 17], [0, 13]]);
-        gctx.fill();
-        gctx.stroke();
-        gctx.restore();
-      }
-
-      const loops = [[-2.42, 78, 35], [-0.72, 82, 37], [2.42, 76, 33], [0.68, 72, 32]];
-      for (const [ang, lx, ly] of loops) {
-        gctx.save();
-        gctx.rotate(ang);
-        gctx.fillStyle = 'rgba(6, 4, 3, 0.48)';
-        gctx.beginPath();
-        gctx.ellipse(lx * 0.56 + 4, 5, lx * 0.52, ly * 0.52, 0, 0, TAU);
-        gctx.fill();
-
-        gctx.fillStyle = linGrad(gctx, 0, -ly / 2, lx, ly / 2, [[0, '#5a1613'], [0.45, '#962f29'], [1, '#681b17']]);
-        gctx.strokeStyle = '#3c0f0d';
-        gctx.lineWidth = 1.2 * su;
-        gctx.beginPath();
-        gctx.moveTo(0, 0);
-        gctx.bezierCurveTo(lx * 0.35, -ly, lx, -ly * 0.72, lx, 0);
-        gctx.bezierCurveTo(lx, ly * 0.72, lx * 0.35, ly, 0, 0);
-        gctx.fill();
-        gctx.stroke();
-
-        gctx.fillStyle = 'rgba(26, 6, 5, 0.55)';
-        gctx.beginPath();
-        gctx.ellipse(lx * 0.52, 0, lx * 0.28, ly * 0.22, 0, 0, TAU);
-        gctx.fill();
-        gctx.restore();
-      }
-
-      drawCircle(gctx, 3, 4, 21.5, 'rgba(6, 4, 3, 0.50)');
-      drawCircle(gctx, 0, 0, 20.5, radGrad(gctx, -4, -4, 3, 0, 0, 21, [
-        [0, '#a63831'], [0.55, '#7e221d'], [1, '#47110e']
-      ]), '#340c0a', 1.3 * su);
-      gctx.restore();
-    }
-
+    drawGiftPlaid(gctx, x, y, w, h, cx, cy, su);
+    drawGiftRibbonsAndBow(gctx, x, y, w, h, cx - 88, cy - 36, su);
     gctx.restore();
 
-    // Crisp outer box rim bevel
     gctx.strokeStyle = 'rgba(182, 168, 138, 0.22)';
     gctx.lineWidth = 1.5 * su;
     roundedRectPath(gctx, x, y, w, h, 8);
@@ -2274,28 +2283,21 @@
       }
 
       // C. Crisp dark shadow line along the rolling crease & bright fibrous torn paper edge along the curled lip
-      ctx.strokeStyle = 'rgba(18, 13, 9, 0.52)';
-      ctx.lineWidth = Math.max(1.2, 2.0 * worldScale);
-      ctx.beginPath();
-      let started = false;
-      for (let i = 0; i < n; i++) {
-        if (pts[i].open <= 0.02) continue;
-        if (!started) { ctx.moveTo(pts[i].foldX, pts[i].y); started = true; }
-        else ctx.lineTo(pts[i].foldX, pts[i].y);
-      }
-      if (started) ctx.stroke();
-
-      ctx.strokeStyle = 'rgba(246, 240, 226, 0.88)';
-      ctx.lineWidth = Math.max(1.5, 2.6 * worldScale);
-      ctx.lineJoin = 'miter';
-      ctx.beginPath();
-      started = false;
-      for (let i = 0; i < n; i++) {
-        if (pts[i].open <= 0.02) continue;
-        if (!started) { ctx.moveTo(pts[i].tipX, pts[i].y); started = true; }
-        else ctx.lineTo(pts[i].tipX, pts[i].y);
-      }
-      if (started) ctx.stroke();
+      const strokeCurlEdge = (prop, style, lw, join) => {
+        ctx.strokeStyle = style;
+        ctx.lineWidth = lw;
+        if (join) ctx.lineJoin = join;
+        ctx.beginPath();
+        let started = false;
+        for (let i = 0; i < n; i++) {
+          if (pts[i].open <= 0.02) continue;
+          if (!started) { ctx.moveTo(pts[i][prop], pts[i].y); started = true; }
+          else ctx.lineTo(pts[i][prop], pts[i].y);
+        }
+        if (started) ctx.stroke();
+      };
+      strokeCurlEdge('foldX', 'rgba(18, 13, 9, 0.52)', Math.max(1.2, 2.0 * worldScale));
+      strokeCurlEdge('tipX', 'rgba(246, 240, 226, 0.88)', Math.max(1.5, 2.6 * worldScale), 'miter');
     }
 
     ctx.restore();
@@ -2466,6 +2468,7 @@
       state.giftTearElapsed += dt;
       if (state.giftTearElapsed >= GIFT_TEAR_DURATION) {
         state.giftPhase = 'done';
+        releaseGiftCache();
         fadeOutSleighBells(2.4);
         resetIntro(false);
       }
@@ -2498,7 +2501,9 @@
   // ---- Event Listeners ----
 
   window.addEventListener('message', (e) => {
-    if (e.data && e.data.type === 'gwdc:quit') closeGame();
+    if (state.gameFrame && e.source === state.gameFrame.contentWindow && e.data && e.data.type === 'gwdc:quit') {
+      closeGame();
+    }
   });
 
   window.addEventListener('resize', () => {
@@ -2528,7 +2533,7 @@
   });
 
   canvas.addEventListener('pointerdown', () => {
-    canvas.focus({ preventScroll: true });
+    safeFocus(canvas);
     if (state.giftPhase !== 'done') startSleighBells();
   });
 
@@ -2577,7 +2582,8 @@
     if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
     if (state.inGame) {
-      if (key === 'q') {
+      if (key === 'q' && !state.closingGame) {
+        state.closingGame = true;
         e.preventDefault();
         veil.style.pointerEvents = 'all';
         veil.style.opacity = '1';
@@ -2614,7 +2620,7 @@
   if (state.giftPhase === 'wrapped') startSleighBells();
   resetIntro(returningFromGame);
   draw();
-  canvas.focus({ preventScroll: true });
+  safeFocus(canvas);
   startLoop();
 })();
 </script>
