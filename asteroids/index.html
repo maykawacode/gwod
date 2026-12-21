@@ -1,0 +1,1769 @@
+<!DOCTYPE html>
+<html lang="en" style="background:#000;color-scheme:dark">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark">
+    <meta name="theme-color" content="#000000">
+    <title>Asteroids</title>
+    <style>
+        @view-transition { navigation: auto; }
+        ::view-transition { background: #000; }
+        ::view-transition-old(root),
+        ::view-transition-new(root) { animation-duration: 0.01s; }
+
+        html,
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background: #000;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        canvas {
+            display: block;
+            outline: none;
+            cursor: none;
+            touch-action: none;
+        }
+
+        canvas.show-cursor {
+            cursor: default;
+        }
+    </style>
+</head>
+
+<body>
+    <canvas id="game" tabindex="0"></canvas>
+    <script>
+        // Asteroids — standalone single-file arcade shooter.
+        // Originally inspired by Daniel Shiffman's Coding Train; written by Matt Mayfield.
+        // Zero dependencies: native Canvas 2D + synthesized Web Audio API.
+
+        (() => {
+            'use strict';
+
+            // ---- Configuration ------------------------------------------------------
+            // All timings are in 60 Hz simulation frames, distances in CSS pixels.
+
+            const CONFIG = {
+                framesPerSecond: 60,
+
+                keys: {
+                    start: 's',
+                    pause: 'p',
+                    panicBomb: 'b',
+                    mute: 'm',
+                    quit: 'q',
+                    fire: ' '
+                },
+
+                points: {
+                    asteroid: 10,
+                    ufo: 1000
+                },
+
+                level: {
+                    startingAsteroids: 4,
+                    asteroidGrowth: 1.5,
+                    explosiveAsteroidDelay: [700, 1200],
+                    ufoLaunchDelay: [1200, 2000],
+                    safeZoneRadius: 150
+                },
+
+                ship: {
+                    size: 10,
+                    color: '#2fe1fd',
+                    turnSpeed: 0.1,
+                    thrust: 0.05,
+                    panicBombRadius: 200,
+                    panicRingFrames: 30
+                },
+
+                asteroid: {
+                    sizeRange: [20, 50],
+                    sidesRange: [7, 12],
+                    smallestSplittable: 10,
+                    fragmentSpeedups: [[1.8, 2.1], [1.4, 1.9]],
+                    color: '#ffffc8',
+                    explosiveColor: '#c832c8',
+                    laserHitScale: 1.10,
+                    shipHitScale: 0.95
+                },
+
+                ufo: {
+                    size: 16,
+                    color: '#67f85b',
+                    maxSpeed: 2,
+                    framesBetweenShots: 26,
+                    framesBetweenCourseChanges: 100,
+                    maxCourseAngle: Math.PI / 4,
+                    offScreenMargin: 48,
+                    humVolume: 0.5
+                },
+
+                laser: {
+                    speed: 6,
+                    launchGap: 3
+                },
+
+                explosion: {
+                    frames: 85,
+                    finalDiameter: 120
+                },
+
+                fireworks: {
+                    count: 20
+                },
+
+                wreckDrag: 0.95,
+                musicVolume: 0.30
+            };
+
+            const TAU = Math.PI * 2;
+            const FRAME_MS = 1000 / CONFIG.framesPerSecond;
+            const MONO_FONT = '"Courier New", ui-monospace, monospace';
+            const TEXT_WHITE = '#ffffff';
+            const TEXT_RED = '#ff0000';
+
+            const CONTROL_GROUPS = [
+                { keys: ['←', '→'], label: 'turn' },
+                { keys: ['↑'], label: 'thrust' },
+                { keys: ['SPACE'], label: 'fire' },
+                { keys: ['B'], label: 'panic bomb' },
+                { keys: ['P'], label: 'pause' },
+                { keys: ['M'], label: 'mute' },
+                { keys: ['Q'], label: 'quit' }
+            ];
+            const ARROW_DIRS = { '←': Math.PI, '→': 0, '↑': -Math.PI / 2, '↓': Math.PI / 2 };
+
+            // ---- Math & Geometry Helpers --------------------------------------------
+
+            const rand = (min, max) => min + Math.random() * (max - min);
+            const randInt = (range) => Math.floor(rand(range[0], range[1]));
+            const lerp = (a, b, t) => a + (b - a) * t;
+            const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
+
+            function wrapAround(obj) {
+                if (obj.x > width) obj.x = 0;
+                else if (obj.x < 0) obj.x = width;
+                if (obj.y > height) obj.y = 0;
+                else if (obj.y < 0) obj.y = height;
+            }
+
+            function isOffScreen(obj, margin = 0) {
+                return obj.x > width + margin || obj.x < -margin ||
+                    obj.y > height + margin || obj.y < -margin;
+            }
+
+            function wrappedDistance(ax, ay, bx, by) {
+                const dx = Math.abs(ax - bx);
+                const dy = Math.abs(ay - by);
+                return Math.hypot(Math.min(dx, width - dx), Math.min(dy, height - dy));
+            }
+
+            // ---- Synthesized Web Audio (Zero External Files) ------------------------
+
+            function createAudio() {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                let ctx = null;
+                let master = null;
+                let hitBuffer = null;
+                let explosionBuffer = null;
+                let muted = false;
+                let winnerNodes = [];
+
+                const safeCtxCall = (method) => {
+                    if (!ctx || typeof ctx[method] !== 'function') return;
+                    try {
+                        const p = ctx[method]();
+                        if (p && typeof p.catch === 'function') p.catch(() => { });
+                    } catch (_) { }
+                };
+
+                function ensureContext() {
+                    if (!ctx && AudioCtx) {
+                        try {
+                            ctx = new AudioCtx();
+                            master = ctx.createGain();
+                            master.gain.value = muted ? 0 : 1;
+                            const limiter = ctx.createDynamicsCompressor();
+                            limiter.threshold.value = -6;
+                            limiter.knee.value = 12;
+                            limiter.ratio.value = 8;
+                            master.connect(limiter);
+                            limiter.connect(ctx.destination);
+                        } catch (_) {
+                            ctx = null;
+                            return null;
+                        }
+                    }
+                    if (ctx && ctx.state === 'suspended' && state.mode !== 'paused') {
+                        safeCtxCall('resume');
+                    }
+                    return ctx;
+                }
+
+                // Creates a seamless looping AudioBufferSourceNode with a dedicated GainNode.
+                function makeLoop(volume, buildBuffer, fadeSec = 0) {
+                    let buffer = null;
+                    const loop = {
+                        source: null,
+                        gain: null,
+                        isPlaying() {
+                            return this.source !== null;
+                        },
+                        start() {
+                            if (this.source) return;
+                            const ac = ensureContext();
+                            if (!ac) return;
+                            if (!buffer) buffer = buildBuffer(ac);
+                            const gain = ac.createGain();
+                            if (fadeSec > 0) {
+                                gain.gain.setValueAtTime(0.001, ac.currentTime);
+                                gain.gain.linearRampToValueAtTime(volume, ac.currentTime + fadeSec);
+                            } else {
+                                gain.gain.setValueAtTime(volume, ac.currentTime);
+                            }
+                            gain.connect(master);
+
+                            const src = ac.createBufferSource();
+                            src.buffer = buffer;
+                            src.loop = true;
+                            src.connect(gain);
+                            src.start();
+                            this.source = src;
+                            this.gain = gain;
+                        },
+                        stop() {
+                            if (!this.source) return;
+                            const src = this.source;
+                            const gain = this.gain;
+                            this.source = null;
+                            this.gain = null;
+                            if (fadeSec > 0 && ctx) {
+                                const now = ctx.currentTime;
+                                gain.gain.cancelScheduledValues(now);
+                                gain.gain.setValueAtTime(gain.gain.value, now);
+                                gain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+                                try { src.stop(now + fadeSec + 0.01); } catch (_) { }
+                                src.onended = () => { src.disconnect(); gain.disconnect(); };
+                            } else {
+                                try { src.stop(); } catch (_) { }
+                                src.disconnect();
+                                gain.disconnect();
+                            }
+                        }
+                    };
+                    return loop;
+                }
+
+                // Driving 128 BPM G-minor/Dorian breakbeat-synth groove inspired by the original track.
+                const music = makeLoop(CONFIG.musicVolume, (ac) => {
+                    const sr = ac.sampleRate;
+                    const stepSec = 60 / 128 / 4; // 16th-note grid (8 bars = 15s seamless loop)
+                    const len = Math.floor(sr * 128 * stepSec);
+                    const buf = ac.createBuffer(1, len, sr);
+                    const data = buf.getChannelData(0);
+
+                    let seed = 4219;
+                    const rng = () => {
+                        seed = (seed * 1664525 + 1013904223) >>> 0;
+                        return (seed / 4294967296) * 2 - 1;
+                    };
+                    const midiToHz = (m) => 440 * Math.pow(2, (m - 69) / 12);
+
+                    function addKick(step, vol = 0.42) {
+                        const start = Math.floor(step * stepSec * sr);
+                        const n = Math.floor(0.22 * sr);
+                        let phase = 0;
+                        for (let i = 0; i < n; i++) {
+                            const t = i / sr;
+                            phase += (TAU * (46 + 115 * Math.exp(-t * 36))) / sr;
+                            const env = Math.min(1, t / 0.002) * Math.exp(-t * 14);
+                            const click = Math.exp(-t * 160) * 0.25;
+                            data[(start + i) % len] += (Math.sin(phase) + click) * env * vol;
+                        }
+                    }
+
+                    function addSnare(step, vol = 0.22) {
+                        const start = Math.floor(step * stepSec * sr);
+                        const n = Math.floor(0.16 * sr);
+                        let lp = 0, hpPrev = 0, hpOut = 0, phase = 0;
+                        for (let i = 0; i < n; i++) {
+                            const t = i / sr;
+                            const w = rng();
+                            hpOut = 0.88 * (hpOut + w - hpPrev);
+                            hpPrev = w;
+                            lp += 0.42 * (hpOut - lp);
+                            phase += (TAU * (185 - 50 * Math.min(1, t * 25))) / sr;
+                            data[(start + i) % len] += (
+                                lp * Math.exp(-t * 24) * 0.95 +
+                                Math.sin(phase) * Math.exp(-t * 32) * 0.55
+                            ) * vol;
+                        }
+                    }
+
+                    function addHat(step, vol = 0.09, decay = 55) {
+                        const start = Math.floor(step * stepSec * sr);
+                        const n = Math.floor(0.08 * sr);
+                        let hp1 = 0, prev1 = 0, hp2 = 0, prev2 = 0;
+                        for (let i = 0; i < n; i++) {
+                            const t = i / sr;
+                            const w = rng();
+                            hp1 = 0.72 * (hp1 + w - prev1); prev1 = w;
+                            hp2 = 0.72 * (hp2 + hp1 - prev2); prev2 = hp1;
+                            const env = Math.min(1, t / 0.001) * Math.exp(-t * decay);
+                            data[(start + i) % len] += hp2 * env * vol;
+                        }
+                    }
+
+                    function addPerc(step, freq, vol = 0.19) {
+                        const start = Math.floor(step * stepSec * sr);
+                        const n = Math.floor(0.14 * sr);
+                        let phase = 0;
+                        for (let i = 0; i < n; i++) {
+                            const t = i / sr;
+                            phase += (TAU * freq * (1 + 0.35 * Math.exp(-t * 45))) / sr;
+                            const env = Math.min(1, t / 0.002) * Math.exp(-t * 24);
+                            const slap = rng() * Math.exp(-t * 140) * 0.2;
+                            data[(start + i) % len] += (
+                                Math.sin(phase) * 0.8 + Math.sin(phase * 2.1) * 0.15 + slap
+                            ) * env * vol;
+                        }
+                    }
+
+                    function addBass(step, midi, durSteps, vol = 0.28) {
+                        const start = Math.floor(step * stepSec * sr);
+                        const dur = durSteps * stepSec;
+                        const n = Math.floor(dur * sr);
+                        const freq = midiToHz(midi);
+                        let phase = 0, y1 = 0, y2 = 0;
+                        for (let i = 0; i < n; i++) {
+                            const t = i / sr;
+                            phase = (phase + freq / sr) % 1;
+                            const raw = (phase * 2 - 1) * 0.65 + Math.sin(TAU * phase) * 0.55;
+                            const cut = 220 + 1400 * Math.exp(-t * 18);
+                            const a = Math.min(0.95, 1 - Math.exp(-TAU * cut / sr));
+                            y1 += a * (raw - y1);
+                            y2 += a * (y1 - y2);
+                            const rel = t > dur - 0.015 ? Math.max(0, (dur - t) / 0.015) : 1;
+                            const env = Math.min(1, t / 0.004) * Math.exp(-t * 3.5) * rel;
+                            data[(start + i) % len] += y2 * env * vol;
+                        }
+                    }
+
+                    function addSynth(step, midi, durSteps, vol = 0.14, bright = 1.0) {
+                        const start = Math.floor(step * stepSec * sr);
+                        const dur = durSteps * stepSec;
+                        const n = Math.floor(dur * sr);
+                        const freq = midiToHz(midi);
+                        let p1 = 0, p2 = 0, low = 0, band = 0;
+                        for (let i = 0; i < n; i++) {
+                            const t = i / sr;
+                            p1 = (p1 + freq / sr) % 1;
+                            p2 = (p2 + (freq * 1.004) / sr) % 1;
+                            const osc = (p1 < 0.38 ? 1 : -1) * 0.5 + (p2 * 2 - 1) * 0.5;
+                            const cut = Math.min(sr * 0.35, 420 + 2200 * bright * Math.exp(-t * 14));
+                            const f = Math.min(0.85, 2 * Math.sin(Math.PI * cut / sr));
+                            low += f * band;
+                            band += f * (osc - low - 0.42 * band);
+                            const rel = t > dur - 0.02 ? Math.max(0, (dur - t) / 0.02) : 1;
+                            const env = Math.min(1, t / 0.005) * Math.exp(-t * 4.5) * rel;
+                            data[(start + i) % len] += (low * 0.75 + band * 0.35) * env * vol;
+                        }
+                    }
+
+                    for (let bar = 0; bar < 8; bar++) {
+                        const b = bar * 16;
+
+                        // Breakbeat kicks
+                        addKick(b + 0, 0.44);
+                        addKick(b + 10, 0.38);
+                        if (bar % 2 === 0) {
+                            addKick(b + 6, 0.28);
+                        } else {
+                            addKick(b + 3, 0.25);
+                            addKick(b + 14, 0.26);
+                        }
+
+                        // Snares on 2 & 4 + syncopated ghost hit
+                        addSnare(b + 4, 0.24);
+                        addSnare(b + 12, 0.25);
+                        if (bar % 2 === 1) addSnare(b + 15, 0.11);
+
+                        // 16th-note shaker/hi-hat drive
+                        for (let s = 0; s < 16; s++) {
+                            const accent = s % 4 === 2 ? 0.11 : (s % 2 === 0 ? 0.065 : 0.045);
+                            addHat(b + s, accent, s % 4 === 2 ? 28 : 60);
+                        }
+
+                        // Syncopated electronic bongo/tom percussion
+                        addPerc(b + 2, 220, 0.17);
+                        addPerc(b + 7, 294, 0.15);
+                        addPerc(b + 9, 196, 0.18);
+                        addPerc(b + 11, 262, 0.14);
+                        if (bar === 3 || bar === 7) {
+                            addPerc(b + 13, 330, 0.19);
+                            addPerc(b + 14, 262, 0.20);
+                            addPerc(b + 15, 196, 0.22);
+                        } else {
+                            addPerc(b + 14, 330, 0.14);
+                        }
+
+                        // Funky G-Dorian synth bassline
+                        const bassPattern = (bar % 4 < 2) ? [
+                            [0, 43, 1.8], [3, 43, 1.0], [6, 46, 1.5], [8, 48, 1.5],
+                            [10, 43, 1.8], [13, 41, 1.2], [14.5, 43, 1.2]
+                        ] : (bar % 4 === 2) ? [
+                            [0, 48, 1.8], [3, 48, 1.0], [6, 50, 1.5], [8, 48, 1.5],
+                            [10, 46, 1.8], [13, 45, 1.2], [14.5, 43, 1.2]
+                        ] : [
+                            [0, 41, 1.8], [3, 43, 1.0], [6, 45, 1.5], [8, 46, 1.5],
+                            [10, 48, 1.5], [12, 50, 1.5], [14, 41, 1.8]
+                        ];
+                        for (const [off, note, dur] of bassPattern) {
+                            addBass(b + off, note, dur, 0.28);
+                        }
+
+                        // Resonant retro synth stabs, melodic hooks, and sweeping turnaround
+                        const sweep = 0.65 + 0.55 * (bar / 7);
+                        if (bar < 2) {
+                            for (const [off, m1, m2] of [[0, 55, 62], [6, 58, 65], [10, 55, 62], [14, 53, 60]]) {
+                                addSynth(b + off, m1, 1.1, 0.08, sweep);
+                                addSynth(b + off, m2, 1.1, 0.08, sweep);
+                            }
+                        } else if (bar < 4) {
+                            const riff = bar === 2
+                                ? [[0, 67, 1.5], [2, 70, 1.2], [4, 72, 1.5], [7, 70, 1.2], [10, 67, 1.8], [13, 65, 1.2]]
+                                : [[0, 67, 1.5], [3, 70, 1.2], [6, 74, 1.8], [9, 72, 1.2], [11, 70, 1.2], [14, 69, 1.5]];
+                            for (const [off, note, dur] of riff) {
+                                addSynth(b + off, note, dur, 0.14, sweep * 1.1);
+                            }
+                        } else if (bar < 6) {
+                            const riff = bar === 4
+                                ? [[0, 74, 1.2], [2, 72, 1.0], [4, 70, 1.5], [6, 67, 1.2], [8, 70, 1.2], [10, 72, 1.8], [14, 70, 1.2]]
+                                : [[0, 74, 1.2], [3, 77, 1.5], [6, 74, 1.2], [8, 72, 1.2], [10, 70, 1.5], [12, 67, 1.8], [15, 65, 0.9]];
+                            for (const [off, note, dur] of riff) {
+                                addSynth(b + off, note, dur, 0.14, sweep * 1.3);
+                            }
+                        } else {
+                            const arp = bar === 6
+                                ? [67, 70, 72, 74, 72, 70, 67, 65, 67, 70, 74, 72, 70, 67, 65, 67]
+                                : [65, 67, 69, 70, 72, 70, 69, 67, 70, 72, 74, 72, 70, 69, 67, 65];
+                            for (let s = 0; s < 16; s++) {
+                                if (s % 2 === 0 || s === 7 || s === 11 || s === 15) {
+                                    addSynth(b + s, arp[s], 0.9, 0.12, 0.8 + 0.6 * (s / 16));
+                                }
+                            }
+                        }
+                    }
+
+                    // Warm soft-clipping limiter so the mix stays punchy without clipping
+                    for (let i = 0; i < len; i++) {
+                        data[i] = Math.tanh(data[i] * 1.1) * 0.62;
+                    }
+                    return buf;
+                });
+
+                // Classic warbling UFO saucer hum (seamless 0.25s LFO-modulated tone).
+                const ufoHum = makeLoop(CONFIG.ufo.humVolume, (ac) => {
+                    const sr = ac.sampleRate;
+                    const duration = 0.25;
+                    const len = Math.floor(sr * duration);
+                    const buf = ac.createBuffer(1, len, sr);
+                    const data = buf.getChannelData(0);
+                    let phase = 0;
+                    for (let i = 0; i < len; i++) {
+                        const lfo = Math.sin(TAU * (i / len) * 2); // 8 Hz warble
+                        const freq = 620 + 110 * lfo;
+                        phase += (TAU * freq) / sr;
+                        data[i] = Math.sin(phase) * 0.24;
+                    }
+                    return buf;
+                });
+
+                // Deep rocket engine rumble (4-pole lowpass + audible jet-wash body + warm turbine core).
+                const thrust = makeLoop(1.5, (ac) => {
+                    const sr = ac.sampleRate;
+                    const len = Math.floor(sr * 2.0);
+                    const buf = ac.createBuffer(1, len, sr);
+                    const data = buf.getChannelData(0);
+
+                    let p1 = 0, p2 = 0, p3 = 0, p4 = 0;
+                    let b1 = 0, b2 = 0, b3 = 0;
+                    const alphaLow = 1 - Math.exp(-TAU * 185 / sr);
+                    const alphaMid = 1 - Math.exp(-TAU * 460 / sr);
+                    let sub1 = 0, sub2 = 0, sub3 = 0;
+
+                    for (let i = 0; i < len; i++) {
+                        const t = i / sr;
+                        const white = Math.random() * 2 - 1;
+                        // Steep 24 dB/oct lowpass removes harsh static hiss completely
+                        p1 += alphaLow * (white - p1);
+                        p2 += alphaLow * (p1 - p2);
+                        p3 += alphaLow * (p2 - p3);
+                        p4 += alphaLow * (p3 - p4);
+
+                        // Warm audible rocket wash body (~185–460 Hz, cuts through on laptop speakers too)
+                        b1 += alphaMid * (white - b1);
+                        b2 += alphaMid * (b1 - b2);
+                        b3 += alphaMid * (b2 - b3);
+                        const jetBody = b3 - p3;
+
+                        // Subtle organic combustion flutter (integer cycles over 2.0s)
+                        const flutter = 0.84 + 0.10 * Math.sin(TAU * 7 * t) + 0.06 * Math.sin(TAU * 13.5 * t);
+                        const wobble = 1 + 0.03 * Math.sin(TAU * 9 * t);
+                        sub1 += (TAU * 56 * wobble) / sr;
+                        sub2 += (TAU * 84 * wobble) / sr;
+                        sub3 += (TAU * 112 * wobble) / sr;
+                        const engineCore = Math.sin(sub1) * 0.28 + Math.sin(sub2) * 0.18 + Math.sin(sub3) * 0.14;
+
+                        data[i] = Math.tanh(((p4 * 4.2 + jetBody * 2.8) * flutter + engineCore) * 1.3) * 0.92;
+                    }
+
+                    // Equal-power crossfade over 80ms for a click-free loop seam
+                    const fade = Math.floor(sr * 0.08);
+                    for (let i = 0; i < fade; i++) {
+                        const a = i / fade;
+                        data[i] = data[i] * Math.sin(a * Math.PI * 0.5) +
+                            data[len - fade + i] * Math.cos(a * Math.PI * 0.5);
+                    }
+                    return buf;
+                }, 0.035);
+
+                function playFire() {
+                    const ac = ensureContext();
+                    if (!ac) return;
+                    const now = ac.currentTime;
+                    const osc = ac.createOscillator();
+                    const gain = ac.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(920, now);
+                    osc.frequency.exponentialRampToValueAtTime(170, now + 0.11);
+                    gain.gain.setValueAtTime(0.36, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+                    osc.connect(gain);
+                    gain.connect(master);
+                    osc.start(now);
+                    osc.stop(now + 0.12);
+                }
+
+                // Crunchy retro arcade asteroid explosion (inspired by original hit.mp3).
+                function buildHitBuffer(ac) {
+                    const sr = ac.sampleRate;
+                    const dur = 0.78;
+                    const len = Math.floor(sr * dur);
+                    const buf = ac.createBuffer(1, len, sr);
+                    const data = buf.getChannelData(0);
+
+                    let holdVal = 0, holdCounter = 0;
+                    let lp1 = 0, lp2 = 0, subPhase = 0;
+
+                    for (let i = 0; i < len; i++) {
+                        const t = i / sr;
+                        const p = t / dur;
+
+                        // Stepped retro LFSR-style noise sweeping from crisp blast to crackling debris
+                        const clockHz = 420 + 5200 * Math.exp(-t * 5.5);
+                        holdCounter -= 1;
+                        if (holdCounter <= 0) {
+                            holdCounter += sr / clockHz;
+                            holdVal = Math.round((Math.random() * 2 - 1) * 5) / 5;
+                        }
+                        const rawNoise = holdVal * 0.72 + (Math.random() * 2 - 1) * 0.35;
+
+                        const cutoff = 320 + 4800 * Math.exp(-t * 4.5);
+                        const alpha = Math.min(0.95, 1 - Math.exp(-TAU * cutoff / sr));
+                        lp1 += alpha * (rawNoise - lp1);
+                        lp2 += alpha * (lp1 - lp2);
+
+                        const attack = Math.min(1, t / 0.004);
+                        const tail = Math.pow(1 - p, 1.75) * Math.exp(-t * 1.4);
+                        const sputter = 0.85 + 0.15 * Math.sin(TAU * 32 * t) * Math.sin(TAU * 19 * t);
+
+                        subPhase += (TAU * (95 * Math.exp(-t * 10) + 32)) / sr;
+                        const sub = Math.sin(subPhase) * Math.exp(-t * 11) * 0.45;
+
+                        data[i] = Math.tanh((lp2 * 2.2 * sputter + sub) * attack * tail * 1.8) * 0.82;
+                    }
+                    return buf;
+                }
+
+                // Massive rolling ship / UFO detonation (inspired by original exp.mp3).
+                function buildExplosionBuffer(ac) {
+                    const sr = ac.sampleRate;
+                    const dur = 1.55;
+                    const len = Math.floor(sr * dur);
+                    const buf = ac.createBuffer(1, len, sr);
+                    const data = buf.getChannelData(0);
+
+                    let holdVal = 0, holdCounter = 0;
+                    let lp1 = 0, lp2 = 0, rum1 = 0, rum2 = 0, subPhase = 0;
+
+                    for (let i = 0; i < len; i++) {
+                        const t = i / sr;
+                        const p = t / dur;
+
+                        const blast1 = Math.min(1, t / 0.003) * Math.exp(-t * 2.2);
+                        const blast2 = t > 0.04 ? Math.min(1, (t - 0.04) / 0.04) * Math.exp(-(t - 0.04) * 1.65) : 0;
+                        const env = (blast1 * 0.9 + blast2 * 0.7) * Math.pow(1 - p, 0.85);
+
+                        const clockHz = 180 + 3600 * Math.exp(-t * 3.2);
+                        holdCounter -= 1;
+                        if (holdCounter <= 0) {
+                            holdCounter += sr / clockHz;
+                            holdVal = Math.random() * 2 - 1;
+                        }
+                        const white = Math.random() * 2 - 1;
+
+                        const cutMid = 260 + 5200 * Math.exp(-t * 3.0);
+                        const aMid = Math.min(0.95, 1 - Math.exp(-TAU * cutMid / sr));
+                        lp1 += aMid * ((holdVal * 0.55 + white * 0.65) - lp1);
+                        lp2 += aMid * (lp1 - lp2);
+
+                        const aLow = 1 - Math.exp(-TAU * 140 / sr);
+                        rum1 += aLow * (white - rum1);
+                        rum2 += aLow * (rum1 - rum2);
+
+                        subPhase += (TAU * (78 * Math.exp(-t * 5.5) + 26)) / sr;
+                        const sub = Math.sin(subPhase) * Math.exp(-t * 4.5) * 0.55;
+
+                        const roll = 0.82 + 0.18 * Math.sin(TAU * 11 * t + Math.sin(TAU * 5 * t));
+                        data[i] = Math.tanh((lp2 * 2.1 * roll + rum2 * 3.6 + sub) * env * 2.0) * 0.88;
+                    }
+                    return buf;
+                }
+
+                function playBuffer(buf, volume, pitchJitter = 0) {
+                    const ac = ensureContext();
+                    if (!ac) return;
+                    const src = ac.createBufferSource();
+                    src.buffer = buf;
+                    if (pitchJitter > 0) {
+                        src.playbackRate.value = 1 + (Math.random() * 2 - 1) * pitchJitter;
+                    }
+                    const gain = ac.createGain();
+                    gain.gain.setValueAtTime(volume, ac.currentTime);
+                    src.connect(gain);
+                    gain.connect(master);
+                    src.start();
+                    src.onended = () => { src.disconnect(); gain.disconnect(); };
+                }
+
+                function playHit() {
+                    const ac = ensureContext();
+                    if (!ac) return;
+                    if (!hitBuffer) hitBuffer = buildHitBuffer(ac);
+                    playBuffer(hitBuffer, 0.28, 0.06);
+                }
+
+                function playExplosion() {
+                    const ac = ensureContext();
+                    if (!ac) return;
+                    if (!explosionBuffer) explosionBuffer = buildExplosionBuffer(ac);
+                    playBuffer(explosionBuffer, 0.36);
+                }
+
+                function playWinner() {
+                    stopWinner();
+                    const ac = ensureContext();
+                    if (!ac) return;
+                    const now = ac.currentTime;
+                    const notes = [523.25, 659.25, 783.99, 1046.5]; // C5, E5, G5, C6
+                    notes.forEach((freq, i) => {
+                        const t = now + i * 0.11;
+                        const dur = i === notes.length - 1 ? 0.35 : 0.12;
+                        const osc = ac.createOscillator();
+                        const gain = ac.createGain();
+                        osc.type = 'triangle';
+                        osc.frequency.setValueAtTime(freq, t);
+                        gain.gain.setValueAtTime(0.001, t);
+                        gain.gain.linearRampToValueAtTime(0.32, t + 0.015);
+                        gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+                        osc.connect(gain);
+                        gain.connect(master);
+                        osc.start(t);
+                        osc.stop(t + dur + 0.02);
+                        winnerNodes.push(osc);
+                    });
+                }
+
+                function stopWinner() {
+                    for (const osc of winnerNodes) {
+                        try { osc.stop(); } catch (_) { }
+                        osc.disconnect();
+                    }
+                    winnerNodes = [];
+                }
+
+                return {
+                    music,
+                    ufoHum,
+                    thrust,
+                    fire: playFire,
+                    hit: playHit,
+                    explosion: playExplosion,
+                    winner: { play: playWinner, stop: stopWinner },
+                    isMuted: () => muted,
+                    toggleMute() {
+                        muted = !muted;
+                        if (master && ctx) {
+                            master.gain.setValueAtTime(muted ? 0 : 1, ctx.currentTime);
+                        }
+                    },
+                    setPaused(paused) {
+                        if (!ctx) return;
+                        if (paused) {
+                            thrust.stop();
+                            safeCtxCall('suspend');
+                        } else {
+                            safeCtxCall('resume');
+                        }
+                    }
+                };
+            }
+
+            // ---- Canvas Setup (HiDPI / Retina) --------------------------------------
+
+            const canvas = document.getElementById('game');
+            const ctx = canvas.getContext('2d');
+            // Offscreen cache for the bottom keycap control bar (rebuilt only on resize)
+            const controlsCanvas = document.createElement('canvas');
+            const controlsCtx = controlsCanvas.getContext('2d');
+            const CONTROLS_BAR_H = 52;
+            let controlsDirty = true;
+            let width = window.innerWidth;
+            let viewH = window.innerHeight;
+            let height = Math.max(200, viewH - CONTROLS_BAR_H);
+            let dpr = Math.min(window.devicePixelRatio || 1, 2);
+            let state = null;
+
+            function resizeCanvas() {
+                width = window.innerWidth;
+                viewH = window.innerHeight;
+                height = Math.max(200, viewH - CONTROLS_BAR_H);
+                dpr = Math.min(window.devicePixelRatio || 1, 2);
+                canvas.width = Math.max(1, Math.round(width * dpr));
+                canvas.height = Math.max(1, Math.round(viewH * dpr));
+                canvas.style.width = width + 'px';
+                canvas.style.height = viewH + 'px';
+                ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                controlsDirty = true;
+                if (state) render();
+            }
+
+            window.addEventListener('resize', resizeCanvas);
+            resizeCanvas();
+
+            // ---- Entity Factories (Plain Data Objects) ------------------------------
+
+            function makeShip() {
+                return {
+                    x: width / 2,
+                    y: height / 2,
+                    vx: 0,
+                    vy: 0,
+                    heading: 0,
+                    size: CONFIG.ship.size,
+                    color: CONFIG.ship.color,
+                    hasPanicBomb: true,
+                    panicRingFrames: 0,
+                    crashed: false,
+                    explosion: null
+                };
+            }
+
+            function makeUfo() {
+                return {
+                    x: -CONFIG.ufo.size,
+                    y: rand(30, height - 30),
+                    vx: 0,
+                    vy: 0,
+                    heading: 0,
+                    size: CONFIG.ufo.size,
+                    color: CONFIG.ufo.color,
+                    launched: false,
+                    crashed: false,
+                    explosion: null,
+                    framesUntilShot: 0,
+                    framesUntilCourseChange: 0
+                };
+            }
+
+            function makeAsteroid(x, y, size) {
+                const angle = Math.random() * TAU;
+                const sides = randInt(CONFIG.asteroid.sidesRange);
+                const offsets = [];
+                for (let i = 0; i < sides; i++) {
+                    offsets.push(rand(-size * 0.5, size * 0.5));
+                }
+                return {
+                    x,
+                    y,
+                    vx: Math.cos(angle),
+                    vy: Math.sin(angle),
+                    size,
+                    explosive: false,
+                    offsets
+                };
+            }
+
+            function spawnAsteroidAwayFrom(safeX, safeY) {
+                const size = randInt(CONFIG.asteroid.sizeRange);
+                let x = 0;
+                let y = 0;
+                for (let tries = 0; tries < 100; tries++) {
+                    x = Math.random() * width;
+                    y = Math.random() * height;
+                    if (wrappedDistance(x, y, safeX, safeY) >= CONFIG.level.safeZoneRadius + size) {
+                        break;
+                    }
+                }
+                return makeAsteroid(x, y, size);
+            }
+
+            function spawnAsteroidField(count, safeX, safeY) {
+                const list = [];
+                for (let i = 0; i < count; i++) {
+                    list.push(spawnAsteroidAwayFrom(safeX, safeY));
+                }
+                return list;
+            }
+
+            function makeExplosion(startDiameter) {
+                return { startDiameter, framesLeft: CONFIG.explosion.frames };
+            }
+
+            function makeFireworks() {
+                const bursts = [];
+                for (let i = 0; i < CONFIG.fireworks.count; i++) {
+                    bursts.push({
+                        x: rand(-width / 3, width / 3),
+                        y: rand(-height / 3, height / 3),
+                        brightness: rand(0, 255),
+                        startDiameter: rand(5, 30)
+                    });
+                }
+                return bursts;
+            }
+
+            // ---- Game State ---------------------------------------------------------
+            // Modes: 'title' -> 'playing' <-> 'paused', 'levelComplete', 'gameOver'
+
+            const audio = createAudio();
+            const heldKeys = new Set();
+
+            function createInitialState() {
+                const ship = makeShip();
+                const s = {
+                    mode: 'title',
+                    level: 1,
+                    points: 0,
+                    frames: 0,
+                    asteroidCount: CONFIG.level.startingAsteroids,
+                    explosiveAsteroidFrame: 0,
+                    ufoLaunchFrame: 0,
+                    nextSplitIsExplosive: false,
+                    ship,
+                    ufo: makeUfo(),
+                    asteroids: spawnAsteroidField(CONFIG.level.startingAsteroids, ship.x, ship.y),
+                    lasers: [],
+                    fireworks: []
+                };
+                scheduleLevelEvents(s);
+                return s;
+            }
+
+            function scheduleLevelEvents(s) {
+                s.explosiveAsteroidFrame = s.frames + randInt(CONFIG.level.explosiveAsteroidDelay);
+                s.ufoLaunchFrame = s.frames + randInt(CONFIG.level.ufoLaunchDelay);
+            }
+
+            const isWorldMoving = () =>
+                state.mode === 'playing' || state.mode === 'gameOver' || state.mode === 'levelComplete';
+
+            const canShipFly = () => isWorldMoving() && !state.ship.crashed;
+            const isLeftHeld = () => heldKeys.has('ArrowLeft') || heldKeys.has('a');
+            const isRightHeld = () => heldKeys.has('ArrowRight') || heldKeys.has('d');
+            const isThrustHeld = () => heldKeys.has('ArrowUp') || heldKeys.has('w');
+
+            function clockText() {
+                const totalSeconds = state.frames / CONFIG.framesPerSecond;
+                const minutes = Math.floor(totalSeconds / 60);
+                const seconds = (totalSeconds % 60).toFixed(2).padStart(5, '0');
+                return minutes + ':' + seconds;
+            }
+
+            // ---- Level & State Transitions ------------------------------------------
+
+            function startPlaying() {
+                state.mode = 'playing';
+                audio.music.start();
+            }
+
+            function startNewGame() {
+                audio.winner.stop();
+                audio.ufoHum.stop();
+                audio.thrust.stop();
+                state = createInitialState();
+                startPlaying();
+            }
+
+            function startNextLevel() {
+                audio.winner.stop();
+                state.level += 1;
+                state.asteroidCount = Math.floor(state.asteroidCount * CONFIG.level.asteroidGrowth);
+                state.nextSplitIsExplosive = false;
+                state.asteroids = spawnAsteroidField(state.asteroidCount, state.ship.x, state.ship.y);
+                state.ufo = makeUfo();
+                state.lasers = state.lasers.filter((l) => l.owner === 'ship');
+                state.ship.hasPanicBomb = true;
+                state.ship.panicRingFrames = 0;
+                scheduleLevelEvents(state);
+                startPlaying();
+            }
+
+            function togglePause() {
+                if (state.mode === 'playing') {
+                    state.mode = 'paused';
+                    audio.setPaused(true);
+                } else if (state.mode === 'paused') {
+                    state.mode = 'playing';
+                    audio.setPaused(false);
+                }
+            }
+
+            function checkLevelComplete() {
+                if (state.mode === 'playing' && state.asteroids.length === 0) {
+                    state.mode = 'levelComplete';
+                    state.fireworks = makeFireworks();
+                    audio.music.stop();
+                    audio.winner.play();
+                    if (state.ufo.launched && !state.ufo.crashed) {
+                        returnUfoToHangar();
+                    }
+                }
+            }
+
+            // ---- Actions ------------------------------------------------------------
+
+            function fireLaser(shooter, owner, angle) {
+                const gap = shooter.size + CONFIG.laser.launchGap;
+                state.lasers.push({
+                    x: shooter.x + Math.cos(angle) * gap,
+                    y: shooter.y + Math.sin(angle) * gap,
+                    vx: Math.cos(angle) * CONFIG.laser.speed,
+                    vy: Math.sin(angle) * CONFIG.laser.speed,
+                    heading: angle,
+                    owner
+                });
+            }
+
+            function crashShip() {
+                if (state.ship.crashed) return;
+                state.ship.crashed = true;
+                state.ship.explosion = makeExplosion(state.ship.size * 2);
+                audio.thrust.stop();
+                audio.explosion();
+                state.mode = 'gameOver';
+                audio.music.stop();
+            }
+
+            function crashUfo() {
+                if (state.ufo.crashed) return;
+                state.ufo.crashed = true;
+                state.ufo.explosion = makeExplosion(state.ufo.size * 2);
+                audio.explosion();
+            }
+
+            function launchUfo() {
+                const u = state.ufo;
+                u.vx = CONFIG.ufo.maxSpeed;
+                u.vy = 0;
+                u.heading = 0;
+                u.launched = true;
+                u.framesUntilShot = CONFIG.ufo.framesBetweenShots;
+                u.framesUntilCourseChange = CONFIG.ufo.framesBetweenCourseChanges;
+            }
+
+            function returnUfoToHangar() {
+                const u = state.ufo;
+                u.x = -u.size;
+                u.y = rand(30, height - 30);
+                u.launched = false;
+            }
+
+            function splitAsteroid(a) {
+                return CONFIG.asteroid.fragmentSpeedups.map(([minS, maxS]) => {
+                    const frag = makeAsteroid(a.x, a.y, a.size * 0.5);
+                    const speedup = rand(minS, maxS);
+                    frag.vx *= speedup;
+                    frag.vy *= speedup;
+                    return frag;
+                });
+            }
+
+            function breakUpAllAsteroids() {
+                const fragments = [];
+                for (const a of state.asteroids) {
+                    if (a.size > CONFIG.asteroid.smallestSplittable) {
+                        fragments.push(...splitAsteroid(a));
+                    }
+                }
+                state.asteroids = fragments;
+            }
+
+            function breakUpAsteroid(target) {
+                if (target.explosive) {
+                    breakUpAllAsteroids();
+                    return;
+                }
+                let fragments = [];
+                if (target.size > CONFIG.asteroid.smallestSplittable) {
+                    fragments = splitAsteroid(target);
+                    if (state.nextSplitIsExplosive) {
+                        fragments[0].explosive = true;
+                        state.nextSplitIsExplosive = false;
+                    }
+                }
+                state.asteroids = state.asteroids.filter((a) => a !== target).concat(fragments);
+            }
+
+            function usePanicBomb() {
+                if (state.mode !== 'playing' || !state.ship.hasPanicBomb || state.ship.crashed) {
+                    return;
+                }
+                state.ship.hasPanicBomb = false;
+                state.ship.panicRingFrames = CONFIG.ship.panicRingFrames;
+
+                const sx = state.ship.x;
+                const sy = state.ship.y;
+                const radius = CONFIG.ship.panicBombRadius;
+                const doomed = state.asteroids.filter((a) => dist(a.x, a.y, sx, sy) < radius);
+                if (doomed.length > 0) {
+                    const doomedSet = new Set(doomed);
+                    state.asteroids = state.asteroids.filter((a) => !doomedSet.has(a));
+                    if (doomed.some((a) => a.explosive)) {
+                        breakUpAllAsteroids();
+                    }
+                    audio.hit();
+                }
+                checkLevelComplete();
+            }
+
+            // ---- Simulation (Fixed 60 Hz Step) --------------------------------------
+
+            function updateWreck(entity) {
+                entity.vx *= CONFIG.wreckDrag;
+                entity.vy *= CONFIG.wreckDrag;
+                entity.x += entity.vx;
+                entity.y += entity.vy;
+                if (entity.explosion && entity.explosion.framesLeft > 0) {
+                    entity.explosion.framesLeft -= 1;
+                }
+            }
+
+            function updateShip() {
+                const s = state.ship;
+                if (s.crashed) {
+                    updateWreck(s);
+                } else {
+                    s.x += s.vx;
+                    s.y += s.vy;
+                    const turnDir = (isRightHeld() ? 1 : 0) - (isLeftHeld() ? 1 : 0);
+                    s.heading += turnDir * CONFIG.ship.turnSpeed;
+                    if (isThrustHeld()) {
+                        s.vx += Math.cos(s.heading) * CONFIG.ship.thrust;
+                        s.vy += Math.sin(s.heading) * CONFIG.ship.thrust;
+                        audio.thrust.start();
+                    } else {
+                        audio.thrust.stop();
+                    }
+                }
+                wrapAround(s);
+                if (s.panicRingFrames > 0) {
+                    s.panicRingFrames -= 1;
+                }
+            }
+
+            function updateUfo() {
+                const u = state.ufo;
+                if (u.crashed) {
+                    updateWreck(u);
+                } else if (u.launched) {
+                    if (isOffScreen(u, CONFIG.ufo.offScreenMargin)) {
+                        returnUfoToHangar();
+                    } else {
+                        u.x += u.vx;
+                        u.y += u.vy;
+                        u.vx += Math.cos(u.heading);
+                        u.vy += Math.sin(u.heading);
+                        const spd = Math.hypot(u.vx, u.vy);
+                        if (spd > CONFIG.ufo.maxSpeed) {
+                            const k = CONFIG.ufo.maxSpeed / spd;
+                            u.vx *= k;
+                            u.vy *= k;
+                        }
+                        u.framesUntilShot -= 1;
+                        if (u.framesUntilShot < 0) {
+                            fireLaser(u, 'ufo', Math.random() * TAU);
+                            u.framesUntilShot = CONFIG.ufo.framesBetweenShots;
+                        }
+                        u.framesUntilCourseChange -= 1;
+                        if (u.framesUntilCourseChange < 0) {
+                            u.heading = rand(-CONFIG.ufo.maxCourseAngle, CONFIG.ufo.maxCourseAngle);
+                            u.framesUntilCourseChange = CONFIG.ufo.framesBetweenCourseChanges;
+                        }
+                    }
+                }
+                if (u.launched && !u.crashed) {
+                    audio.ufoHum.start();
+                } else {
+                    audio.ufoHum.stop();
+                }
+            }
+
+            function updateLasers() {
+                for (const l of state.lasers) {
+                    l.x += l.vx;
+                    l.y += l.vy;
+                }
+                state.lasers = state.lasers.filter((l) => !isOffScreen(l));
+            }
+
+            function handleCollisions() {
+                const s = state.ship;
+                if (!s.crashed) {
+                    const hitShip = state.asteroids.some(
+                        (a) => dist(a.x, a.y, s.x, s.y) < a.size + s.size * CONFIG.asteroid.shipHitScale
+                    );
+                    if (hitShip) crashShip();
+                }
+
+                const surviving = [];
+                for (const l of state.lasers) {
+                    const firedByPlayer = l.owner === 'ship';
+                    const hitAsteroid = state.asteroids.find(
+                        (a) => dist(a.x, a.y, l.x, l.y) < a.size * CONFIG.asteroid.laserHitScale
+                    );
+                    if (hitAsteroid) {
+                        audio.hit();
+                        breakUpAsteroid(hitAsteroid);
+                        if (firedByPlayer) state.points += CONFIG.points.asteroid;
+                        checkLevelComplete();
+                        continue;
+                    }
+                    if (!s.crashed && dist(s.x, s.y, l.x, l.y) < s.size) {
+                        crashShip();
+                        continue;
+                    }
+                    const u = state.ufo;
+                    if (!u.crashed && dist(u.x, u.y, l.x, l.y) < u.size) {
+                        crashUfo();
+                        if (firedByPlayer) state.points += CONFIG.points.ufo;
+                        continue;
+                    }
+                    surviving.push(l);
+                }
+                state.lasers = surviving;
+            }
+
+            function stepSimulation() {
+                if (!isWorldMoving()) return;
+
+                if (state.mode === 'playing') {
+                    state.frames += 1;
+                    if (state.frames === state.explosiveAsteroidFrame) {
+                        state.nextSplitIsExplosive = true;
+                    }
+                    if (state.frames === state.ufoLaunchFrame) {
+                        launchUfo();
+                    }
+                } else if (state.mode === 'levelComplete') {
+                    for (const b of state.fireworks) {
+                        if (b.brightness > 0) b.brightness -= 1;
+                    }
+                }
+
+                for (const a of state.asteroids) {
+                    a.x += a.vx;
+                    a.y += a.vy;
+                    wrapAround(a);
+                }
+                updateUfo();
+                updateShip();
+                updateLasers();
+                handleCollisions();
+            }
+
+            // ---- Rendering ----------------------------------------------------------
+
+            function drawCircle(x, y, radius) {
+                ctx.beginPath();
+                ctx.arc(x, y, radius, 0, TAU);
+            }
+
+            function drawExplosion(exp) {
+                if (!exp || exp.framesLeft <= 0) return;
+                const remaining = exp.framesLeft / CONFIG.explosion.frames;
+                const diameter = lerp(CONFIG.explosion.finalDiameter, exp.startDiameter, remaining);
+                ctx.strokeStyle = `rgb(${Math.round(255 * remaining)}, 0, 0)`;
+                ctx.lineWidth = 2;
+                drawCircle(0, 0, diameter * 0.4);
+                ctx.stroke();
+                drawCircle(0, 0, diameter * 0.5);
+                ctx.stroke();
+            }
+
+            function drawAsteroids() {
+                ctx.lineWidth = 1;
+                for (const a of state.asteroids) {
+                    const sides = a.offsets.length;
+                    ctx.strokeStyle = a.explosive ? CONFIG.asteroid.explosiveColor : CONFIG.asteroid.color;
+                    ctx.beginPath();
+                    for (let i = 0; i < sides; i++) {
+                        const angle = (i / sides) * TAU;
+                        const r = a.size + a.offsets[i];
+                        const px = a.x + r * Math.cos(angle);
+                        const py = a.y + r * Math.sin(angle);
+                        if (i === 0) ctx.moveTo(px, py);
+                        else ctx.lineTo(px, py);
+                    }
+                    ctx.closePath();
+                    ctx.stroke();
+                }
+            }
+
+            function drawLasers() {
+                for (const l of state.lasers) {
+                    if (l.owner === 'ship') {
+                        for (let i = 0; i < 3; i++) {
+                            const behind = i * 10;
+                            const c = 255 - behind * 3;
+                            ctx.fillStyle = `rgb(${c},${c},${c})`;
+                            drawCircle(l.x - behind * Math.cos(l.heading), l.y - behind * Math.sin(l.heading), 1.5);
+                            ctx.fill();
+                        }
+                    } else {
+                        ctx.fillStyle = CONFIG.ufo.color;
+                        drawCircle(l.x, l.y, 1.5);
+                        ctx.fill();
+                    }
+                }
+            }
+
+            function drawUfo() {
+                const u = state.ufo;
+                ctx.save();
+                ctx.translate(u.x, u.y);
+                if (u.crashed) {
+                    drawExplosion(u.explosion);
+                } else {
+                    const s = u.size;
+                    ctx.fillStyle = '#000';
+                    ctx.strokeStyle = u.color;
+                    ctx.lineWidth = 1.25;
+
+                    // Dome
+                    drawCircle(0, -1, s * 0.5);
+                    ctx.fill();
+                    ctx.stroke();
+
+                    // Tapered hull
+                    ctx.beginPath();
+                    ctx.moveTo(-s, 0);
+                    ctx.lineTo(s, 0);
+                    ctx.lineTo(s * 0.75, s * 0.5);
+                    ctx.lineTo(-s * 0.75, s * 0.5);
+                    ctx.closePath();
+                    ctx.fill();
+                    ctx.stroke();
+                }
+                ctx.restore();
+            }
+
+            function drawShip() {
+                const s = state.ship;
+                ctx.save();
+                ctx.translate(s.x, s.y);
+                ctx.rotate(s.heading);
+
+                if (s.panicRingFrames > 0) {
+                    ctx.fillStyle = `rgba(255, 255, 255, ${s.panicRingFrames / 255})`;
+                    ctx.strokeStyle = s.color;
+                    ctx.lineWidth = 1;
+                    drawCircle(0, 0, CONFIG.ship.panicBombRadius);
+                    ctx.fill();
+                    ctx.stroke();
+                }
+
+                if (s.crashed) {
+                    drawExplosion(s.explosion);
+                } else {
+                    const sz = s.size;
+                    ctx.fillStyle = '#000';
+                    ctx.strokeStyle = s.color;
+                    ctx.lineWidth = 1.25;
+                    ctx.beginPath();
+                    ctx.moveTo(-sz, -sz);
+                    ctx.lineTo(sz, 0);
+                    ctx.lineTo(-sz, sz);
+                    ctx.closePath();
+                    ctx.fill();
+                    ctx.stroke();
+
+                    // Engine bar across the back
+                    ctx.beginPath();
+                    ctx.moveTo(-sz - 3, -sz + 4);
+                    ctx.lineTo(-sz - 3, sz - 4);
+                    ctx.stroke();
+
+                    // Rocket exhaust flame
+                    if (canShipFly() && isThrustHeld()) {
+                        const half = sz / 1.8;
+                        const back = half * 3 + 1;
+                        ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+                        ctx.beginPath();
+                        ctx.moveTo(half - back, half);
+                        ctx.lineTo(-half - back + half / 2, 0);
+                        ctx.lineTo(half - back, -half);
+                        ctx.closePath();
+                        ctx.fill();
+                    }
+                }
+                ctx.restore();
+            }
+
+            function drawFireworks() {
+                for (const b of state.fireworks) {
+                    if (b.brightness <= 0) continue;
+                    const d = lerp(b.startDiameter, 220, (300 - b.brightness) / 300);
+                    const br = Math.round(b.brightness);
+
+                    ctx.strokeStyle = `rgb(${br}, ${br}, 100)`;
+                    ctx.lineWidth = 1;
+                    drawCircle(b.x, b.y, d * 0.15);
+                    ctx.stroke();
+
+                    ctx.strokeStyle = `rgb(${br}, 0, 0)`;
+                    ctx.lineWidth = 2;
+                    drawCircle(b.x, b.y, d * 0.4);
+                    ctx.stroke();
+
+                    ctx.strokeStyle = 'rgb(100, 120, 100)';
+                    ctx.lineWidth = 1;
+                    drawCircle(b.x, b.y, d * 0.5);
+                    ctx.stroke();
+                }
+            }
+
+            function roundedRectPath(c, x, y, w, h, r) {
+                c.beginPath();
+                c.moveTo(x + r, y);
+                c.lineTo(x + w - r, y);
+                c.quadraticCurveTo(x + w, y, x + w, y + r);
+                c.lineTo(x + w, y + h - r);
+                c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+                c.lineTo(x + r, y + h);
+                c.quadraticCurveTo(x, y + h, x, y + h - r);
+                c.lineTo(x, y + r);
+                c.quadraticCurveTo(x, y, x + r, y);
+                c.closePath();
+            }
+
+            // Bottom keycap control band matching Lunar Lander, Cable TV & Feed the Fish (cached once per resize)
+            function ensureControlsCache() {
+                if (!controlsDirty) return;
+                controlsDirty = false;
+
+                controlsCanvas.width = Math.max(1, Math.round(width * dpr));
+                controlsCanvas.height = Math.max(1, Math.round(CONTROLS_BAR_H * dpr));
+                controlsCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                controlsCtx.clearRect(0, 0, width, CONTROLS_BAR_H);
+
+                const c = controlsCtx;
+                c.save();
+
+                // Subtle dark gradient scrim along the bottom
+                const scrim = c.createLinearGradient(0, 0, 0, CONTROLS_BAR_H);
+                scrim.addColorStop(0, 'rgba(0, 0, 0, 0)');
+                scrim.addColorStop(1, 'rgba(0, 0, 0, 0.82)');
+                c.fillStyle = scrim;
+                c.fillRect(0, 0, width, CONTROLS_BAR_H);
+
+                const hintPx = Math.min(16, Math.max(11, Math.floor(width / 66)));
+                const keyPx = Math.max(10, hintPx - 2);
+                const keyH = hintPx + 7;
+                const keyGap = 4;
+                const labelGap = 8;
+                const groupGap = Math.max(16, Math.round(hintPx * 1.65));
+                const y = CONTROLS_BAR_H - 20;
+
+                c.textBaseline = 'middle';
+                const layout = CONTROL_GROUPS.map((g) => {
+                    c.font = `bold ${keyPx}px ${MONO_FONT}`;
+                    const keyBoxes = g.keys.map((k) => ({
+                        k,
+                        w: Math.max(keyH, Math.ceil(c.measureText(k).width + 12))
+                    }));
+                    c.font = `${hintPx}px ${MONO_FONT}`;
+                    const labelW = c.measureText(g.label).width;
+                    const keysW = keyBoxes.reduce((sum, kb) => sum + kb.w, 0) + Math.max(0, keyBoxes.length - 1) * keyGap;
+                    return { keyBoxes, label: g.label, labelW, totalW: keysW + labelGap + labelW };
+                });
+
+                const bandW = layout.reduce((sum, item) => sum + item.totalW, 0) + (layout.length - 1) * groupGap;
+                const fitScale = bandW > width - 24 ? (width - 24) / bandW : 1;
+                c.translate(width / 2, y);
+                c.scale(fitScale, fitScale);
+                let x = -bandW / 2;
+
+                for (const item of layout) {
+                    for (const kb of item.keyBoxes) {
+                        const kx = x;
+                        const ky = -keyH / 2;
+
+                        // Soft physical keycap shadow & face matching Lunar Lander's arcade vector style
+                        c.fillStyle = 'rgba(0, 0, 0, 0.72)';
+                        roundedRectPath(c, kx, ky + 2, kb.w, keyH, 4.5);
+                        c.fill();
+
+                        c.fillStyle = 'rgba(28, 28, 30, 0.88)';
+                        c.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+                        c.lineWidth = 1;
+                        roundedRectPath(c, kx, ky, kb.w, keyH, 4.5);
+                        c.fill();
+                        c.stroke();
+
+                        c.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+                        c.beginPath();
+                        c.moveTo(kx + 4, ky + 1.5);
+                        c.lineTo(kx + kb.w - 4, ky + 1.5);
+                        c.stroke();
+
+                        // Pronounced geometric vector arrow or centered key label inside the keycap
+                        const acx = kx + kb.w / 2;
+                        c.fillStyle = TEXT_WHITE;
+                        if (kb.k in ARROW_DIRS) {
+                            const s = Math.max(4.6, keyPx * 0.42);
+                            c.save();
+                            c.translate(acx, 0);
+                            c.rotate(ARROW_DIRS[kb.k]);
+                            c.beginPath();
+                            c.moveTo(s * 1.15, 0);
+                            c.lineTo(s * 0.05, -s * 0.92);
+                            c.lineTo(s * 0.05, -s * 0.36);
+                            c.lineTo(-s * 1.1, -s * 0.36);
+                            c.lineTo(-s * 1.1, s * 0.36);
+                            c.lineTo(s * 0.05, s * 0.36);
+                            c.lineTo(s * 0.05, s * 0.92);
+                            c.closePath();
+                            c.fill();
+                            c.restore();
+                        } else {
+                            c.font = `bold ${keyPx}px ${MONO_FONT}`;
+                            c.textAlign = 'center';
+                            c.fillText(kb.k, acx, 0.5);
+                        }
+
+                        x += kb.w + keyGap;
+                    }
+
+                    x += labelGap - keyGap;
+
+                    c.fillStyle = 'rgba(255, 255, 255, 0.88)';
+                    c.font = `${hintPx}px ${MONO_FONT}`;
+                    c.textAlign = 'left';
+                    c.fillText(item.label, x, 0.5);
+
+                    x += item.labelW + groupGap;
+                }
+
+                c.restore();
+            }
+
+            function drawHud() {
+                ctx.save();
+                ctx.fillStyle = TEXT_WHITE;
+                ctx.font = `18px ${MONO_FONT}`;
+
+                const insetX = 74; // equal top and side padding
+                const hudY = insetX + 13; // baseline offset for 18px cap height
+                const muteTag = audio.isMuted() ? '   [MUTED]' : '';
+                ctx.textAlign = 'left';
+                ctx.fillText(
+                    `level: ${state.level}   time: ${clockText()}   score: ${state.points}${muteTag}`,
+                    insetX, hudY
+                );
+
+                if (state.mode !== 'playing') {
+                    ctx.textAlign = 'center';
+                    ctx.translate(width / 2, height / 2);
+
+                    const drawBanner = (lines) => {
+                        const maxTextW = Math.max(200, width - insetX * 2);
+                        const maxBottom = Math.max(120, height / 2 - 28);
+                        const colGap = 36;
+                        let col1W = 0;
+                        let col2W = 0;
+                        let s = 1;
+
+                        for (const line of lines) {
+                            ctx.font = `${line.size}px ${MONO_FONT}`;
+                            if (line.left !== undefined) {
+                                col1W = Math.max(col1W, ctx.measureText(line.left).width);
+                                col2W = Math.max(col2W, ctx.measureText(line.right).width);
+                            } else {
+                                const w = ctx.measureText(line.text).width;
+                                if (w > maxTextW) s = Math.min(s, maxTextW / w);
+                            }
+                            if (line.offsetY > 0 && line.offsetY + line.size * 0.3 > maxBottom) {
+                                s = Math.min(s, maxBottom / (line.offsetY + line.size * 0.3));
+                            }
+                        }
+                        const tableW = col1W + colGap + col2W;
+                        if (col1W > 0 && tableW > maxTextW) s = Math.min(s, maxTextW / tableW);
+
+                        // Black letter halo so text stays legible over asteroids and fireworks
+                        ctx.strokeStyle = '#000';
+                        ctx.lineJoin = 'round';
+                        ctx.miterLimit = 2;
+
+                        const col1X = -(tableW * s) / 2;
+                        const col2X = col1X + (col1W + colGap) * s;
+
+                        for (const line of lines) {
+                            const px = line.size * s;
+                            const y = line.offsetY * s;
+                            ctx.font = `${px}px ${MONO_FONT}`;
+                            ctx.lineWidth = Math.max(6, px * 0.25);
+                            ctx.fillStyle = line.color;
+                            if (line.left !== undefined) {
+                                ctx.textAlign = 'left';
+                                ctx.strokeText(line.left, col1X, y);
+                                ctx.fillText(line.left, col1X, y);
+                                ctx.strokeText(line.right, col2X, y);
+                                ctx.fillText(line.right, col2X, y);
+                            } else {
+                                ctx.textAlign = 'center';
+                                ctx.strokeText(line.text, 0, y);
+                                ctx.fillText(line.text, 0, y);
+                            }
+                        }
+                    };
+
+                    if (state.mode === 'title') {
+                        drawBanner([
+                            { text: 'ASTEROIDS', size: 60, offsetY: -36, color: TEXT_WHITE },
+                            { text: "PRESS 'S' TO BEGIN", size: 30, offsetY: 36, color: TEXT_WHITE }
+                        ]);
+                    } else if (state.mode === 'paused') {
+                        ctx.fillStyle = TEXT_WHITE;
+                        ctx.font = `bold 20px ${MONO_FONT}`;
+                        ctx.fillText('GAME PAUSED', 0, 0);
+                        ctx.font = `13px ${MONO_FONT}`;
+                        ctx.fillText("PRESS 'P' TO RESUME", 0, 28);
+                    } else if (state.mode === 'gameOver') {
+                        drawBanner([
+                            { text: 'GAME OVER', size: 48, offsetY: -20, color: TEXT_RED },
+                            { text: `score ${state.points} at level ${state.level}`, size: 28, offsetY: 44, color: TEXT_WHITE },
+                            { text: "PRESS 'S' TO PLAY AGAIN", size: 28, offsetY: 112, color: TEXT_WHITE }
+                        ]);
+                    } else if (state.mode === 'levelComplete') {
+                        drawFireworks();
+                        drawBanner([
+                            { text: `>>  LEVEL ${state.level + 1}  <<`, size: 48, offsetY: -20, color: TEXT_WHITE },
+                            { text: `score ${state.points}`, size: 28, offsetY: 44, color: TEXT_WHITE },
+                            { text: "PRESS 'S' TO BEGIN", size: 28, offsetY: 112, color: TEXT_WHITE }
+                        ]);
+                    }
+                }
+                ctx.restore();
+            }
+
+            function render() {
+                ctx.fillStyle = '#000';
+                ctx.fillRect(0, 0, width, viewH);
+
+                // Clip playfield cleanly above the bottom control bar so asteroids & ship never overlap keycaps
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(0, 0, width, height);
+                ctx.clip();
+                drawAsteroids();
+                drawLasers();
+                drawUfo();
+                drawShip();
+                drawHud();
+                ctx.restore();
+
+                ensureControlsCache();
+                ctx.drawImage(controlsCanvas, 0, viewH - CONTROLS_BAR_H, width, CONTROLS_BAR_H);
+            }
+
+            // ---- Keyboard Input -----------------------------------------------------
+
+            function isGameKey(e) {
+                if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return false;
+                return e.key.length === 1 || e.key.startsWith('Arrow') || e.key === 'Enter';
+            }
+
+            function normalizeKey(key) {
+                return key.length === 1 ? key.toLowerCase() : key;
+            }
+
+            let cursorHideTimer = null;
+            function hideCursor() {
+                clearTimeout(cursorHideTimer);
+                canvas.classList.remove('show-cursor');
+            }
+
+            function focusCanvas() {
+                try { canvas.focus({ preventScroll: true }); }
+                catch (_) { try { canvas.focus(); } catch (_) { } }
+            }
+
+            canvas.addEventListener('pointerdown', focusCanvas);
+
+            window.addEventListener('mousemove', () => {
+                canvas.classList.add('show-cursor');
+                clearTimeout(cursorHideTimer);
+                cursorHideTimer = setTimeout(hideCursor, 1500);
+            });
+
+            let isQuitting = false;
+            let quitVeil = null;
+            let quitTimer = 0;
+
+            function resetQuitState() {
+                clearTimeout(quitTimer);
+                quitTimer = 0;
+                isQuitting = false;
+                if (quitVeil) {
+                    quitVeil.remove();
+                    quitVeil = null;
+                }
+            }
+
+            function quitToBasement() {
+                if (isQuitting) return;
+                isQuitting = true;
+                try { sessionStorage.setItem('gwdc_returning', '1'); } catch (_) { }
+                audio.music.stop();
+                audio.ufoHum.stop();
+                audio.thrust.stop();
+                audio.winner.stop();
+                quitVeil = document.createElement('div');
+                quitVeil.style.cssText = 'position:fixed;inset:0;background:#000;opacity:0;pointer-events:all;z-index:99999;transition:opacity 0.42s ease-in-out;';
+                document.body.appendChild(quitVeil);
+                requestAnimationFrame(() => requestAnimationFrame(() => { if (quitVeil) quitVeil.style.opacity = '1'; }));
+                quitTimer = setTimeout(() => {
+                    if (window.parent && window.parent !== window) {
+                        window.parent.postMessage({ type: 'gwdc:quit' }, '*');
+                    } else {
+                        window.location.href = '../index.html';
+                    }
+                }, 460);
+            }
+
+            window.addEventListener('pageshow', resetQuitState);
+
+            // Prevent browser Quick Find / Find As You Type from intercepting game keys
+            window.addEventListener('keypress', (e) => {
+                if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+                e.preventDefault();
+                e.stopPropagation();
+            }, { capture: true });
+
+            window.addEventListener('keydown', (e) => {
+                if (isGameKey(e)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                }
+                if (e.repeat) return;
+                hideCursor();
+
+                const key = normalizeKey(e.key);
+                heldKeys.add(key);
+
+                if (key === CONFIG.keys.quit) {
+                    quitToBasement();
+                    return;
+                } else if (key === CONFIG.keys.start || key === 'Enter') {
+                    if (state.mode === 'title') startPlaying();
+                    else if (state.mode === 'levelComplete') startNextLevel();
+                    else if (state.mode === 'gameOver') startNewGame();
+                } else if (key === CONFIG.keys.pause) {
+                    togglePause();
+                } else if (key === CONFIG.keys.mute) {
+                    audio.toggleMute();
+                } else if (key === CONFIG.keys.panicBomb) {
+                    usePanicBomb();
+                }
+
+                if (!canShipFly()) return;
+
+                if (key === CONFIG.keys.fire) {
+                    audio.fire();
+                    fireLaser(state.ship, 'ship', state.ship.heading);
+                } else if (key === 'ArrowUp' || key === 'w') {
+                    audio.thrust.start();
+                }
+            }, { capture: true });
+
+            window.addEventListener('keyup', (e) => {
+                heldKeys.delete(normalizeKey(e.key));
+                if (!isThrustHeld()) {
+                    audio.thrust.stop();
+                }
+            });
+
+            window.addEventListener('blur', () => {
+                heldKeys.clear();
+                audio.thrust.stop();
+            });
+
+            // ---- Fixed-Timestep Main Loop -------------------------------------------
+
+            let lastTimestamp = 0;
+            let accumulator = 0;
+
+            function tick(now) {
+                if (lastTimestamp) {
+                    // Cap elapsed time so returning from a background tab never jumps.
+                    accumulator += Math.min(now - lastTimestamp, 100);
+                    while (accumulator >= FRAME_MS) {
+                        stepSimulation();
+                        accumulator -= FRAME_MS;
+                    }
+                }
+                lastTimestamp = now;
+                render();
+                requestAnimationFrame(tick);
+            }
+
+            document.addEventListener('visibilitychange', () => {
+                if (document.hidden) {
+                    heldKeys.clear();
+                    audio.thrust.stop();
+                } else {
+                    lastTimestamp = 0;
+                    accumulator = 0;
+                }
+            });
+
+            // ---- Boot ---------------------------------------------------------------
+
+            state = createInitialState();
+            focusCanvas();
+            render();
+            requestAnimationFrame(tick);
+        })();
+    </script>
+</body>
+
+</html>

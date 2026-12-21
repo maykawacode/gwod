@@ -1,0 +1,3058 @@
+<!DOCTYPE html>
+<html lang="en" style="background:#000;color-scheme:dark">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
+  <title>Feed the Fish</title>
+  <style>
+    @view-transition { navigation: auto; }
+    ::view-transition { background: #000; }
+    ::view-transition-old(root),
+    ::view-transition-new(root) { animation-duration: 0.01s; }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #18100c;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    canvas {
+      display: block;
+      outline: none;
+      cursor: none;
+      touch-action: none;
+    }
+
+    canvas.show-cursor {
+      cursor: default;
+    }
+  </style>
+</head>
+
+<body>
+  <canvas id="game" tabindex="0"></canvas>
+  <script>
+    // Feed the Fish — standalone single-file 3D-shaded basement bar aquarium arcade game.
+    // Zero dependencies: native Canvas 2D (layered offscreen caches & sprite stamps) + Web Audio API.
+
+    (() => {
+      'use strict';
+
+      // ---- Configuration ------------------------------------------------------
+      // All timings are in 60 Hz simulation frames, distances in world units.
+
+      const CONFIG = {
+        framesPerSecond: 60,
+
+        world: { width: 1200, height: 800 },
+
+        tank: {
+          left: 190,
+          right: 1010,
+          top: 165,
+          waterY: 215,
+          sandY: 604,
+          bottom: 650,
+          barBottom: 684
+        },
+
+        // 1-point perspective vanishing point (seated-at-the-bar eye height) & depth inset
+        perspective: {
+          vpX: 600,
+          vpY: 260,
+          depth: 0.095
+        },
+
+        bar: {
+          propScale: 2.24,
+          stoolX: [310, 1065], // asymmetrical placement under the bar counter
+          glassX: 1105
+        },
+
+        filter: {
+          intakeX: 224,
+          intakeY: 515,
+          suctionRadius: 92,
+          suctionPull: 0.042,
+          waterfallRight: 410,
+          surfacePush: 0.012
+        },
+
+        bubbler: {
+          x: 735,
+          y: 598,
+          plumeHalfWidth: 56,
+          updraft: 0.046,
+          bubbleCount: 8
+        },
+
+        bottle: {
+          // Longneck beer bottle nestled back into the gravel bed (10% larger)
+          x: 445,
+          y: 566,
+          length: 175,
+          radius: 23,
+          scale: 1.32,
+          angle: -0.07,
+          burpInterval: [1500, 2100], // ~25–35s (~30s average) between trapped-air burps
+          burpWakeRadius: 56
+        },
+
+        shaker: {
+          y: 112,
+          scale: 0.8,
+          baseAngle: 0.42, // leaning forward as if shaking food into the tank
+          accel: 0.95,
+          maxSpeed: 8.5,
+          drag: 0.84,
+          dropCooldownFrames: 16
+        },
+
+        food: {
+          airGravity: 0.34,
+          sinkRange: [0.68, 0.86],     // gentle floaty flake sink speed
+          fastSinkRange: [1.25, 1.55], // occasional heavier fast-sinking pellet
+          fastChance: 0.2,
+          waterDrag: 0.92,
+          rotFrames: 55
+        },
+
+        fish: {
+          length: 184, // oversized for the tank — roughly the length of the beer bottle
+          scale: 1.2,
+          baseSpeed: 0.72,
+          maxSpeedBoost: 0.45,
+          lungeBoost: 0.45,
+          detectRangeX: 210,
+          detectRangeY: 145,
+          biteRadius: 40
+        },
+
+        meters: {
+          hungerDrainPerFrame: 0.048,  // ~35s from full to starved initially, ramps with catches
+          hungerRampPerCatch: 0.0012,
+          hungerRefill: 24,            // initial hunger restored per flake (shrinks over time)
+          hungerRefillDecayPerMin: 6,  // loses 6% refill per minute elapsed
+          hungerRefillMin: 7,          // minimum refill floor late in a run
+          hungerWarning: 25,
+          waterFilterPenalty: 12,
+          waterRotPenalty: 8,
+          waterCleanBonus: 1.5,
+          waterWarning: 30,
+          warningBeepFrames: 44
+        },
+
+        keys: { start: 's', pause: 'p', mute: 'm', quit: 'q' }
+      };
+
+      const TAU = Math.PI * 2;
+      const FRAME_MS = 1000 / CONFIG.framesPerSecond;
+      const MAX_DPR = 2;
+      const MONO_FONT = '"Courier New", ui-monospace, monospace';
+      const TEXT_WHITE = '#f0ebe0';
+      const TEXT_RED = '#ff4444';
+
+      // Compact bounding band for the cached gravel/bottle/air-stone layers (y = 520..650)
+      const GRAVEL_TOP = 520;
+      const GRAVEL_H = CONFIG.tank.bottom - GRAVEL_TOP;
+
+      // Hoisted static render tables (avoids per-frame array allocations)
+      const CONTROL_GROUPS = [
+        { keys: ['←', '→'], label: 'move' },
+        { keys: ['SPACE', '↓'], label: 'drop food' },
+        { keys: ['P'], label: 'pause' },
+        { keys: ['M'], label: 'mute' },
+        { keys: ['Q'], label: 'quit' }
+      ];
+      const ARROW_DIRS = { '←': Math.PI, '→': 0, '↑': -Math.PI / 2, '↓': Math.PI / 2 };
+      const STOOL_REAR_LEGS = [[-24, -18.5, -26.5, -21], [18.5, 24, 21, 26.5]];
+      const STOOL_FRONT_LEGS = [[-34, -25.8, -38.5, -31], [25.8, 34, 31, 38.5]];
+      const PINT_BUBBLES = [
+        [9, -15, 1.0], [9, -28, 1.1], [9, -39, 1.1], [9, -47.5, 1.1],
+        [6.8, -50.5, 1.0], [11.2, -51.2, 1.1], [13.2, -49.2, 0.9]
+      ];
+      const TAIL_RAY_Y = [-16, -8, 8, 16];
+      const BLOCKED_NAV_KEYS = new Set([
+        'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', ' ', 'Backspace', 'Tab'
+      ]);
+
+      // Cohesive muted basement rec-room palette (matching Cable TV's warm paneling wash)
+      const PALETTE = {
+        wallTop: '#261a13',
+        wallBot: '#18100b',
+        woodTopLight: '#4e3627',
+        woodTopMid: '#3a261a',
+        woodTopDark: '#261810',
+        woodFrontLight: '#422c1f',
+        woodFrontDark: '#23160e',
+        stoolTop: '#6b3a2e',
+        stoolMid: '#4c261d',
+        stoolDark: '#29120d',
+        stoolPiping: '#865041',
+        pebbles: [
+          ['#9c8d74', '#695d4c'],
+          ['#857a67', '#564e41'],
+          ['#78756e', '#4d4b46'],
+          ['#a8926f', '#726046'],
+          ['#6d6a63', '#43413d'],
+          ['#927b5f', '#5d4d3a']
+        ]
+      };
+
+      // ---- Math & Perspective Geometry Helpers --------------------------------
+
+      const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+      const lerp = (a, b, t) => a + (b - a) * t;
+      const rand = (min, max) => min + Math.random() * (max - min);
+
+      // Projects a front-plane point inward toward the shared 1-point perspective vanishing point
+      function projectBack(x, y, depth = CONFIG.perspective.depth) {
+        return {
+          x: lerp(x, CONFIG.perspective.vpX, depth),
+          y: lerp(y, CONFIG.perspective.vpY, depth)
+        };
+      }
+
+      // Precomputed back-wall corners of the 3D aquarium box
+      const TANK_BACK = (() => {
+        const T = CONFIG.tank;
+        const tl = projectBack(T.left, T.top);
+        const tr = projectBack(T.right, T.top);
+        const bl = projectBack(T.left, T.bottom);
+        const wl = projectBack(T.left, T.waterY);
+        const sl = projectBack(T.left, T.sandY);
+        return {
+          left: tl.x,
+          right: tr.x,
+          top: tl.y,
+          waterY: wl.y,
+          sandY: sl.y,
+          bottom: bl.y
+        };
+      })();
+
+      // Shared sand-bed wave contour used for sand rendering, pebble placement, and food settling
+      function sandSurfaceY(x) {
+        const T = CONFIG.tank;
+        const t = clamp((x - T.left) / (T.right - T.left), 0, 1);
+        return T.sandY + Math.sin(t * Math.PI * 3.5) * 6 + Math.cos(t * Math.PI * 7) * 3;
+      }
+
+      function fishLocalToWorld(f, lx, ly) {
+        const sc = CONFIG.fish.scale;
+        const cos = Math.cos(f.pitch);
+        const sin = Math.sin(f.pitch);
+        const rx = (lx * cos - ly * sin) * sc;
+        const ry = (lx * sin + ly * cos) * sc;
+        return { x: f.x + f.dir * rx, y: f.y + ry };
+      }
+
+      const fishMouthPos = (f) => fishLocalToWorld(f, CONFIG.fish.length * 0.48, 3);
+      const fishThroatPos = (f) => fishLocalToWorld(f, CONFIG.fish.length * 0.34, 4);
+
+      function bottleMouthPos() {
+        const B = CONFIG.bottle;
+        const dist = (B.length / 2) * B.scale;
+        return {
+          x: B.x + Math.cos(B.angle) * dist,
+          y: B.y + Math.sin(B.angle) * dist
+        };
+      }
+
+      function pointHitsBottle(px, py) {
+        const B = CONFIG.bottle;
+        const dx = px - B.x;
+        const dy = py - B.y;
+        const cos = Math.cos(-B.angle);
+        const sin = Math.sin(-B.angle);
+        const lx = (dx * cos - dy * sin) / B.scale;
+        const ly = (dx * sin + dy * cos) / B.scale;
+        const halfLen = B.length / 2;
+        if (lx < -halfLen || lx > halfLen) return false;
+        // Narrower hitbox along the neck (right half), full cylinder along the body
+        return Math.abs(ly) <= (lx > 20 ? 10 : B.radius);
+      }
+
+      // ---- Synthesized Web Audio (Zero External Files) ------------------------
+
+      function createAudio() {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        let ac = null;
+        let master = null;
+        let muted = false;
+
+        const safeAcCall = (method) => {
+          if (!ac || typeof ac[method] !== 'function') return;
+          try {
+            const p = ac[method]();
+            if (p && typeof p.catch === 'function') p.catch(() => { });
+          } catch (_) { }
+        };
+
+        function ensureContext() {
+          if (!ac && AudioCtx) {
+            try {
+              ac = new AudioCtx();
+              master = ac.createGain();
+              master.gain.value = muted ? 0 : 1;
+              const limiter = ac.createDynamicsCompressor();
+              limiter.threshold.value = -6;
+              limiter.knee.value = 12;
+              limiter.ratio.value = 8;
+              master.connect(limiter);
+              limiter.connect(ac.destination);
+            } catch (_) {
+              ac = null;
+              return null;
+            }
+          }
+          if (ac && ac.state === 'suspended' && state && state.mode !== 'paused') {
+            safeAcCall('resume');
+          }
+          return ac;
+        }
+
+        function playTone(audioCtx, { type, freq, endFreq, start, dur, peak, attack = 0.005 }) {
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = type;
+          osc.frequency.setValueAtTime(freq, start);
+          if (endFreq) osc.frequency.exponentialRampToValueAtTime(endFreq, start + dur);
+          gain.gain.setValueAtTime(0.001, start);
+          gain.gain.linearRampToValueAtTime(peak, start + attack);
+          gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
+          osc.connect(gain);
+          gain.connect(master);
+          osc.start(start);
+          osc.stop(start + dur + 0.015);
+          osc.onended = () => { osc.disconnect(); gain.disconnect(); };
+        }
+
+        const withAudio = (fn) => (...args) => {
+          const audioCtx = ensureContext();
+          if (audioCtx) fn(audioCtx, audioCtx.currentTime, ...args);
+        };
+
+        return {
+          unlock: () => { ensureContext(); },
+          // Soft shaker rattle tick
+          drop: withAudio((c, now) => playTone(c, { type: 'triangle', freq: 520, endFreq: 380, start: now, dur: 0.045, peak: 0.12 })),
+          // Upward water-droplet plop
+          plop: withAudio((c, now) => playTone(c, { type: 'sine', freq: 290, endFreq: 680, start: now, dur: 0.095, peak: 0.16, attack: 0.004 })),
+          // Barracuda jaw-snap + rising streak reward pip
+          chomp: withAudio((c, now, streak) => {
+            playTone(c, { type: 'sawtooth', freq: 240, endFreq: 85, start: now, dur: 0.08, peak: 0.22, attack: 0.003 });
+            const chimeFreq = 580 + Math.min(streak, 8) * 55;
+            playTone(c, { type: 'triangle', freq: chimeFreq, endFreq: chimeFreq * 1.25, start: now + 0.045, dur: 0.12, peak: 0.18 });
+          }),
+          // Low buzz when food rots or clogs the filter
+          foul: withAudio((c, now) => playTone(c, { type: 'sawtooth', freq: 175, endFreq: 92, start: now, dur: 0.22, peak: 0.16, attack: 0.01 })),
+          // Soft ambient underwater bubble blip
+          bubble: withAudio((c, now) => {
+            const f = rand(420, 620);
+            playTone(c, { type: 'sine', freq: f, endFreq: f * 1.65, start: now, dur: 0.055, peak: 0.045, attack: 0.004 });
+          }),
+          // Deep comical double-glug when a big air bubble burps out of the beer bottle
+          burp: withAudio((c, now) => {
+            playTone(c, { type: 'sine', freq: 145, endFreq: 310, start: now, dur: 0.11, peak: 0.17, attack: 0.008 });
+            playTone(c, { type: 'sine', freq: 190, endFreq: 420, start: now + 0.095, dur: 0.13, peak: 0.15, attack: 0.008 });
+          }),
+          // Retro alert beep when hunger or water is critical
+          warning: withAudio((c, now) => playTone(c, { type: 'square', freq: 980, start: now, dur: 0.09, peak: 0.16 })),
+          // Descending 3-note game-over fanfare
+          gameOver: withAudio((c, now) => {
+            [340, 260, 170].forEach((freq, i) => {
+              playTone(c, { type: 'sawtooth', freq, endFreq: freq * 0.85, start: now + i * 0.14, dur: 0.18, peak: 0.18 });
+            });
+          }),
+          isMuted: () => muted,
+          toggleMute() {
+            muted = !muted;
+            if (master && ac) master.gain.setValueAtTime(muted ? 0 : 1, ac.currentTime);
+          },
+          setPaused(paused) {
+            if (!ac) return;
+            safeAcCall(paused ? 'suspend' : 'resume');
+          }
+        };
+      }
+
+      // ---- Canvas Setup, Layered Offscreen Caches & Pre-Baked Sprites ---------
+      // Static geometry is cached onto dedicated offscreen layers so 60fps frames only draw
+      // dynamic elements (water caustics, barracuda, food, bubbles, ripples, shaker & HUD):
+      //   1. backdropCanvas:   blurred wood paneling, wainscoting, 3D bar counter & bar stools (rebuilt on resize)
+      //   2. gravelBackCanvas: compact receding sand bed & back pebbles behind the bottle (rebuilt on resize / new game)
+      //   3. gravelFrontCanvas: 3D beer bottle, air-stone, front floor pebbles & 290 front pebbles (rebuilt on resize / new game)
+      //   4. foregroundCanvas: 3D tank frame, glass glare, filter housing, pint glass & keycap control band (rebuilt on resize)
+      //   5. tankCanvas:       underwater water-column buffer used only when dirty so optical blur runs in one GPU pass
+
+      const canvas = document.getElementById('game');
+      const mainCtx = canvas.getContext('2d');
+      let ctx = mainCtx;
+
+      const backdropCanvas = document.createElement('canvas');
+      const backdropCtx = backdropCanvas.getContext('2d');
+      const gravelBackCanvas = document.createElement('canvas');
+      const gravelBackCtx = gravelBackCanvas.getContext('2d');
+      const gravelFrontCanvas = document.createElement('canvas');
+      const gravelFrontCtx = gravelFrontCanvas.getContext('2d');
+      const foregroundCanvas = document.createElement('canvas');
+      const foregroundCtx = foregroundCanvas.getContext('2d');
+      const tankCanvas = document.createElement('canvas');
+      const tankCtx = tankCanvas.getContext('2d');
+
+      const SUPPORTS_CTX_FILTER = typeof backdropCtx.filter === 'string';
+
+      // Pre-rendered glassy sphere bubble sprites & soft cloudy algae puff sprite (zero per-frame radial gradients)
+      function buildBubbleSprite(isBig) {
+        const size = 64;
+        const c = document.createElement('canvas');
+        c.width = size;
+        c.height = size;
+        const gctx = c.getContext('2d');
+        const cx = size / 2;
+        const r = size / 2 - 2;
+
+        const g = gctx.createRadialGradient(cx - r * 0.32, cx - r * 0.32, r * 0.08, cx, cx, r);
+        g.addColorStop(0, 'rgba(235, 254, 255, 0.42)');
+        g.addColorStop(0.55, 'rgba(145, 226, 232, 0.14)');
+        g.addColorStop(0.86, 'rgba(198, 246, 248, 0.44)');
+        g.addColorStop(1, 'rgba(230, 252, 255, 0.68)');
+        gctx.fillStyle = g;
+        gctx.beginPath();
+        gctx.arc(cx, cx, r, 0, TAU);
+        gctx.fill();
+
+        gctx.strokeStyle = isBig ? 'rgba(255, 255, 255, 0.88)' : 'rgba(255, 255, 255, 0.72)';
+        gctx.lineWidth = r * 0.14;
+        gctx.lineCap = 'round';
+        gctx.beginPath();
+        gctx.arc(cx, cx, r * 0.64, -2.55, -1.48);
+        gctx.stroke();
+
+        gctx.fillStyle = 'rgba(215, 252, 250, 0.45)';
+        gctx.beginPath();
+        gctx.arc(cx + r * 0.36, cx + r * 0.38, r * 0.14, 0, TAU);
+        gctx.fill();
+        return c;
+      }
+
+      const bubbleSprite = buildBubbleSprite(false);
+      const bigBubbleSprite = buildBubbleSprite(true);
+
+      const murkPuffSprite = (() => {
+        const size = 128;
+        const c = document.createElement('canvas');
+        c.width = size;
+        c.height = size;
+        const pctx = c.getContext('2d');
+        const r = size / 2;
+        const g = pctx.createRadialGradient(r, r, r * 0.12, r, r, r);
+        g.addColorStop(0, 'rgba(62, 78, 38, 1)');
+        g.addColorStop(0.6, 'rgba(46, 60, 30, 0.5)');
+        g.addColorStop(1, 'rgba(36, 48, 24, 0)');
+        pctx.fillStyle = g;
+        pctx.fillRect(0, 0, size, size);
+        return c;
+      })();
+
+      let viewW = window.innerWidth;
+      let viewH = window.innerHeight;
+      let dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+      let worldScale = 1;
+      let worldOffsetX = 0;
+      let worldOffsetY = 0;
+      let backdropDirty = true;
+      let gravelDirty = true;
+      let foregroundDirty = true;
+      let needsRender = true;
+      let resizeRaf = 0;
+      let state = null;
+
+      function withCtx(target, fn) {
+        const prev = ctx;
+        ctx = target;
+        try { fn(); } finally { ctx = prev; }
+      }
+
+      function applyBlur(c, worldPx) {
+        if (!SUPPORTS_CTX_FILTER) return;
+        c.filter = `blur(${(worldPx * worldScale).toFixed(2)}px)`;
+      }
+
+      function resizeCanvas() {
+        viewW = window.innerWidth;
+        viewH = window.innerHeight;
+        dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+        worldScale = Math.min(viewW / CONFIG.world.width, viewH / CONFIG.world.height);
+        worldOffsetX = (viewW - CONFIG.world.width * worldScale) / 2;
+        worldOffsetY = (viewH - CONFIG.world.height * worldScale) / 2;
+
+        canvas.width = Math.max(1, Math.round(viewW * dpr));
+        canvas.height = Math.max(1, Math.round(viewH * dpr));
+        canvas.style.width = viewW + 'px';
+        canvas.style.height = viewH + 'px';
+        mainCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        const T = CONFIG.tank;
+        const tankScale = dpr * worldScale;
+        const tankW = T.right - T.left;
+        const waterBufTop = T.waterY - 12;
+        const waterBufH = T.bottom - waterBufTop;
+        tankCanvas.width = Math.max(1, Math.round(tankW * tankScale));
+        tankCanvas.height = Math.max(1, Math.round(waterBufH * tankScale));
+        tankCtx.setTransform(tankScale, 0, 0, tankScale, -T.left * tankScale, -waterBufTop * tankScale);
+
+        backdropDirty = true;
+        gravelDirty = true;
+        foregroundDirty = true;
+        needsRender = true;
+        if (state) render();
+      }
+
+      window.addEventListener('resize', () => {
+        if (resizeRaf) return;
+        resizeRaf = requestAnimationFrame(() => {
+          resizeRaf = 0;
+          resizeCanvas();
+        });
+      });
+      resizeCanvas();
+
+      // ---- Entity & Decor Factories -------------------------------------------
+
+      function generateSandProfile() {
+        const T = CONFIG.tank;
+        const pts = [];
+        for (let i = 0; i <= 26; i++) {
+          const x = lerp(T.left, T.right, i / 26);
+          pts.push({ x, y: sandSurfaceY(x) });
+        }
+        return pts;
+      }
+
+      function generatePebbles() {
+        const T = CONFIG.tank;
+        const pebbles = [];
+        // Dense front cross-section gravel pressed against the front glass
+        for (let i = 0; i < 290; i++) {
+          const x = rand(T.left + 10, T.right - 10);
+          pebbles.push({
+            x,
+            y: rand(sandSurfaceY(x) + 3, T.bottom - 12),
+            rx: rand(2.2, 6.4),
+            ry: rand(1.5, 3.7),
+            rot: rand(-0.4, 0.4),
+            shade: Math.floor(Math.random() * PALETTE.pebbles.length)
+          });
+        }
+        return pebbles;
+      }
+
+      function generateFloorPebbles() {
+        const T = CONFIG.tank;
+        const floorPebbles = [];
+        // Rich blanket of receding pebbles across the 3D tank floor (split behind & in front of the bottle)
+        for (let i = 0; i < 210; i++) {
+          const depthT = rand(0.03, 0.94);
+          const minX = lerp(T.left + 14, TANK_BACK.left + 12, depthT);
+          const maxX = lerp(T.right - 14, TANK_BACK.right - 12, depthT);
+          const x = rand(minX, maxX);
+          const frontY = sandSurfaceY(x);
+          const backY = TANK_BACK.sandY + (frontY - T.sandY) * 0.45;
+          floorPebbles.push({
+            x,
+            y: lerp(frontY - 1, backY + 2, depthT),
+            rx: rand(2.5, 5.8) * lerp(1, 0.65, depthT),
+            ry: rand(1.3, 2.7) * lerp(1, 0.6, depthT),
+            rot: rand(-0.28, 0.28),
+            depthT,
+            shade: Math.floor(Math.random() * PALETTE.pebbles.length)
+          });
+        }
+        // Sort back-to-front so nearer gravel overlaps farther gravel cleanly
+        floorPebbles.sort((a, b) => a.y - b.y);
+        return floorPebbles;
+      }
+
+      function makeBubble(randomY = false) {
+        const B = CONFIG.bubbler;
+        const T = CONFIG.tank;
+        return {
+          x: B.x + rand(-16, 16),
+          y: randomY ? rand(T.waterY + 12, B.y - 6) : B.y - 6,
+          vy: rand(0.75, 1.35),
+          r: rand(2.2, 5.8),
+          wobblePhase: rand(0, TAU),
+          wobbleAmp: rand(0.3, 0.75),
+          delay: randomY ? 0 : Math.floor(rand(20, 75))
+        };
+      }
+
+      function makeFish() {
+        return {
+          x: 560,
+          y: 380,
+          vx: CONFIG.fish.baseSpeed,
+          vy: 0,
+          dir: 1,         // horizontal direction: 1 = right, -1 = left
+          pitch: 0,       // smooth nose-up / nose-down angle along swim trajectory
+          turnKick: 0,    // brief post-flip tail push flex (decays to 0)
+          targetY: 380,
+          depthTimer: 110,
+          swimPhase: 0,
+          tailPhase: 0,
+          jawOpen: 0,     // 0..1 animated jaw snap
+          starved: false, // true when hunger hits 0: stops swimming & floats belly-up to surface
+          bellyRoll: 0,   // 0..1 smooth roll onto its back when starved
+          surfaced: false
+        };
+      }
+
+      // ---- Game State & Actions -----------------------------------------------
+      // Modes: 'title' -> 'playing' <-> 'paused', 'gameOver'
+
+      const audio = createAudio();
+      const heldKeys = new Set();
+
+      function createInitialState() {
+        const bubbles = [];
+        for (let i = 0; i < CONFIG.bubbler.bubbleCount; i++) bubbles.push(makeBubble(true));
+        return {
+          mode: 'title',
+          score: 0,
+          fed: 0,
+          streak: 0,
+          frames: 0,       // gameplay clock frames (paused on title/gameOver)
+          animFrames: 0,   // ambient visual clock (runs on all non-paused screens)
+          hunger: 100,
+          water: 100,
+          warningTimer: 0,
+          bubbleSoundTimer: 90,
+          waterfallTimer: 20,
+          burpTimer: Math.floor(rand(1200, 1800)),
+          shaker: { x: 600, vx: 0, cooldown: 0, tilt: 0 },
+          fish: makeFish(),
+          foods: [],
+          ripples: [],
+          bubbles,
+          burpBubbles: [],
+          sand: generateSandProfile(),
+          pebbles: generatePebbles(),
+          floorPebbles: generateFloorPebbles(),
+          gameOverTitle: '',
+          gameOverReason: ''
+        };
+      }
+
+      function startNewGame() {
+        state = createInitialState();
+        state.mode = 'playing';
+        gravelDirty = true;
+        needsRender = true;
+      }
+
+      function togglePause() {
+        if (state.mode === 'playing') {
+          state.mode = 'paused';
+          audio.setPaused(true);
+          needsRender = true;
+        } else if (state.mode === 'paused') {
+          state.mode = 'playing';
+          audio.setPaused(false);
+          needsRender = true;
+        }
+      }
+
+      function dropFood() {
+        if (state.mode !== 'playing' || state.shaker.cooldown > 0) return;
+        state.shaker.cooldown = CONFIG.shaker.dropCooldownFrames;
+        state.shaker.tilt = 1;
+
+        // Spawn from the angled shaker cap mouth (mostly light flakes, occasional heavier pellet)
+        const a = CONFIG.shaker.baseAngle;
+        const capDist = 38 * CONFIG.shaker.scale;
+        const heavy = Math.random() < CONFIG.food.fastChance;
+        const [minSink, maxSink] = heavy ? CONFIG.food.fastSinkRange : CONFIG.food.sinkRange;
+        state.foods.push({
+          x: state.shaker.x - Math.sin(a) * capDist + rand(-4, 4),
+          y: CONFIG.shaker.y + Math.cos(a) * capDist,
+          vx: state.shaker.vx * 0.25,
+          vy: 1.5,
+          sinkSpeed: rand(minSink, maxSink),
+          size: heavy ? 5.6 : 4.5,
+          inWater: false,
+          gulping: false,
+          gulpFrames: 0,
+          rotting: false,
+          rotFrames: 0,
+          swayPhase: rand(0, TAU)
+        });
+        audio.drop();
+      }
+
+      function triggerGameOver(title, reason) {
+        state.mode = 'gameOver';
+        state.gameOverTitle = title;
+        state.gameOverReason = reason;
+        audio.gameOver();
+      }
+
+      // ---- Simulation (Fixed 60 Hz Subsystems) --------------------------------
+
+      const isLeftHeld = () => heldKeys.has('ArrowLeft') || heldKeys.has('a');
+      const isRightHeld = () => heldKeys.has('ArrowRight') || heldKeys.has('d');
+
+      function updateBubbles() {
+        const T = CONFIG.tank;
+        for (let i = 0; i < state.bubbles.length; i++) {
+          const b = state.bubbles[i];
+          if (b.delay > 0) { b.delay -= 1; continue; }
+          b.y -= b.vy;
+          b.wobblePhase += 0.06;
+          b.x += Math.sin(b.wobblePhase) * b.wobbleAmp;
+          if (b.y < T.waterY + 4) {
+            state.ripples.push({ x: b.x, age: 0, amp: 1.4 + b.r * 0.25, speed: 1.5 });
+            state.bubbles[i] = makeBubble(false);
+          }
+        }
+
+        // Periodic trapped-air burp from the beer bottle neck (blooms as it emerges, then holds size)
+        state.burpTimer -= 1;
+        if (state.burpTimer <= 0) {
+          const m = bottleMouthPos();
+          state.burpBubbles.push({
+            x: m.x + 2,
+            y: m.y,
+            startY: m.y,
+            vx: 1.0,
+            vy: 1.35,
+            startR: 4,
+            maxR: rand(13, 16),
+            r: 4,
+            big: true,
+            wobblePhase: rand(0, TAU)
+          });
+          for (let i = 0; i < 3; i++) {
+            const sr = rand(1.5, 2.2);
+            state.burpBubbles.push({
+              x: m.x + rand(-2, 4),
+              y: m.y + rand(-3, 4),
+              startY: m.y,
+              vx: rand(0.45, 1.1),
+              vy: rand(0.95, 1.35),
+              startR: sr,
+              maxR: sr + rand(2.5, 3.8),
+              r: sr,
+              big: false,
+              delay: 6 + i * 7,
+              wobblePhase: rand(0, TAU)
+            });
+          }
+          if (state.mode === 'playing') audio.burp();
+          const [minWait, maxWait] = CONFIG.bottle.burpInterval;
+          state.burpTimer = Math.floor(rand(minWait, maxWait));
+        }
+
+        const activeBurps = [];
+        for (const b of state.burpBubbles) {
+          if (b.delay > 0) { b.delay -= 1; activeBurps.push(b); continue; }
+          b.vx *= 0.96;
+          b.wobblePhase += 0.05;
+          b.x += b.vx + Math.sin(b.wobblePhase) * 0.22;
+          b.y -= b.vy;
+          // Grow quickly as the bubble clears the bottle neck, then stay constant size
+          const emerge = clamp((b.startY - b.y) / 36, 0, 1);
+          b.r = lerp(b.startR, b.maxR, emerge);
+          if (b.y < T.waterY + 4) {
+            state.ripples.push({ x: b.x, age: 0, amp: b.big ? 3.2 : 1.5, speed: b.big ? 1.75 : 1.5 });
+            continue;
+          }
+          activeBurps.push(b);
+        }
+        state.burpBubbles = activeBurps;
+      }
+
+      function updateRipples() {
+        state.waterfallTimer -= 1;
+        if (state.waterfallTimer <= 0) {
+          state.ripples.push({ x: CONFIG.tank.left + 73, age: 0, amp: 1.5, speed: 1.4 });
+          state.waterfallTimer = 46;
+        }
+        for (const r of state.ripples) r.age += 1;
+        state.ripples = state.ripples.filter((r) => r.age < 170);
+      }
+
+      function updateShaker() {
+        const sh = state.shaker;
+        const moveDir = (isRightHeld() ? 1 : 0) - (isLeftHeld() ? 1 : 0);
+        sh.vx = clamp((sh.vx + moveDir * CONFIG.shaker.accel) * CONFIG.shaker.drag, -CONFIG.shaker.maxSpeed, CONFIG.shaker.maxSpeed);
+        sh.x = clamp(sh.x + sh.vx, CONFIG.tank.left + 44, CONFIG.tank.right - 44);
+        if (sh.cooldown > 0) sh.cooldown -= 1;
+        if (sh.tilt > 0) sh.tilt = Math.max(0, sh.tilt - 0.12);
+      }
+
+      function updateFish(ambientOnly = false) {
+        const f = state.fish;
+        const T = CONFIG.tank;
+        const F = CONFIG.fish;
+        const halfLen = F.length * F.scale * 0.5;
+        const minX = T.left + halfLen + 14;
+        const maxX = T.right - halfLen - 14;
+
+        // If starved, stop swimming, roll belly-up, and drift lifelessly up to the water surface
+        if (f.starved) {
+          const surfaceY = T.waterY + 20;
+          f.vx *= 0.94;
+          f.x = clamp(f.x + f.vx, minX, maxX);
+          f.turnKick *= 0.85;
+          f.bellyRoll = lerp(f.bellyRoll, 1, 0.045);
+          f.pitch = lerp(f.pitch, 0.04, 0.04);
+          f.jawOpen = lerp(f.jawOpen, 0.14, 0.08);
+
+          if (f.y > surfaceY + 2) {
+            f.vy = lerp(f.vy, -0.58, 0.05);
+            f.y = Math.max(surfaceY, f.y + f.vy);
+          } else {
+            if (!f.surfaced) {
+              f.surfaced = true;
+              state.ripples.push({ x: f.x, age: 0, amp: 2.4, speed: 1.5 });
+            }
+            const bobY = surfaceY + Math.sin(state.animFrames * 0.035) * 2.2;
+            f.vy = (bobY - f.y) * 0.08;
+            f.y += f.vy;
+          }
+          return;
+        }
+
+        const cruiseSpeed = F.baseSpeed + Math.min(F.maxSpeedBoost, state.fed * 0.02);
+
+        // Spot edible food ahead of the barracuda's snout
+        let targetFood = null;
+        if (!ambientOnly) {
+          const mouth = fishMouthPos(f);
+          let bestDist = Infinity;
+          for (const p of state.foods) {
+            if (!p.inWater || p.rotting) continue;
+            const ahead = (p.x - mouth.x) * f.dir;
+            if (ahead > -24 && ahead < F.detectRangeX && Math.abs(p.y - mouth.y) < F.detectRangeY) {
+              const d = Math.hypot(p.x - mouth.x, p.y - mouth.y);
+              if (d < bestDist) { bestDist = d; targetFood = p; }
+            }
+          }
+        }
+
+        // Ease horizontal speed when climbing/diving or approaching a tank wall
+        const wallDist = f.dir === 1 ? (maxX - f.x) : (f.x - minX);
+        const wallBrake = clamp(wallDist / 75, 0.35, 1);
+        const climbSlowdown = clamp(1 - Math.abs(f.vy) * 0.45, 0.45, 1);
+
+        if (targetFood) {
+          const mouth = fishMouthPos(f);
+          const desiredVy = clamp((targetFood.y - mouth.y) * 0.016, -0.65, 0.65);
+          const desiredVx = f.dir * (cruiseSpeed + F.lungeBoost) * climbSlowdown * wallBrake;
+          f.vx = lerp(f.vx, desiredVx, 0.06);
+          f.vy = lerp(f.vy, desiredVy, 0.03);
+          if (Math.hypot(targetFood.x - mouth.x, targetFood.y - mouth.y) < 85) {
+            f.jawOpen = lerp(f.jawOpen, 0.85, 0.25);
+          }
+        } else {
+          // Slow, graceful vertical undulation across the tank depth
+          f.swimPhase += 0.004;
+          f.depthTimer -= 1;
+          if (f.depthTimer <= 0) {
+            f.targetY = rand(T.waterY + 72, T.sandY - 68);
+            f.depthTimer = Math.floor(rand(220, 380));
+          }
+          const waveY = f.targetY + Math.sin(f.swimPhase) * 32;
+          const desiredVy = clamp((waveY - f.y) * 0.007, -0.32, 0.32);
+          const desiredVx = f.dir * cruiseSpeed * climbSlowdown * wallBrake;
+          f.vx = lerp(f.vx, desiredVx, 0.04);
+          f.vy = lerp(f.vy, desiredVy, 0.018);
+          f.jawOpen = lerp(f.jawOpen, 0, 0.16);
+        }
+
+        f.x += f.vx;
+        f.y += f.vy;
+        const minY = T.waterY + 58;
+        const maxY = T.sandY - 56;
+        if (f.y < minY) { f.y = minY; f.vy = Math.max(0, f.vy * 0.5); }
+        else if (f.y > maxY) { f.y = maxY; f.vy = Math.min(0, f.vy * 0.5); }
+
+        // Clean 2D flip at each glass wall, gliding smoothly away with a gentle tail push
+        if (f.x <= minX && f.dir === -1) {
+          f.x = minX;
+          f.dir = 1;
+          f.vx = 0;
+          f.turnKick = 1;
+        } else if (f.x >= maxX && f.dir === 1) {
+          f.x = maxX;
+          f.dir = -1;
+          f.vx = 0;
+          f.turnKick = 1;
+        }
+        f.turnKick *= 0.92;
+
+        // Pitch nose smoothly along swim trajectory
+        const desiredPitch = clamp(Math.atan2(f.vy, Math.max(0.55, Math.abs(f.vx))) * 0.85, -0.42, 0.42);
+        f.pitch = lerp(f.pitch, desiredPitch, 0.045);
+
+        f.tailPhase += 0.014 + Math.hypot(f.vx, f.vy) * 0.012 + f.turnKick * 0.025;
+      }
+
+      function updateFoods() {
+        const T = CONFIG.tank;
+        const FLT = CONFIG.filter;
+        const BUB = CONFIG.bubbler;
+        const mouth = fishMouthPos(state.fish);
+        const throat = fishThroatPos(state.fish);
+        const remaining = [];
+
+        for (const p of state.foods) {
+          if (p.rotting) {
+            p.rotFrames -= 1;
+            if (p.rotFrames > 0) remaining.push(p);
+            continue;
+          }
+
+          if (p.gulping) {
+            // Suction-feed: visibly pull the pellet straight into the barracuda's open jaws
+            p.gulpFrames += 1;
+            p.x = lerp(p.x, throat.x, 0.32);
+            p.y = lerp(p.y, throat.y, 0.32);
+            state.fish.jawOpen = Math.max(state.fish.jawOpen, 0.92);
+            if (Math.hypot(p.x - throat.x, p.y - throat.y) <= 12 || p.gulpFrames >= 12) {
+              state.fed += 1;
+              state.streak += 1;
+              state.score += state.streak >= 6 ? 30 : (state.streak >= 3 ? 20 : 10);
+              const elapsedMin = state.frames / (CONFIG.framesPerSecond * 60);
+              const refill = Math.max(
+                CONFIG.meters.hungerRefillMin,
+                CONFIG.meters.hungerRefill - elapsedMin * CONFIG.meters.hungerRefillDecayPerMin
+              );
+              state.hunger = Math.min(100, state.hunger + refill);
+              state.water = Math.min(100, state.water + CONFIG.meters.waterCleanBonus);
+              state.fish.jawOpen = 0; // snap jaw shut on swallow
+              audio.chomp(state.streak);
+              continue;
+            }
+            remaining.push(p);
+            continue;
+          }
+
+          if (!p.inWater) {
+            p.vy += CONFIG.food.airGravity;
+            p.x += p.vx;
+            p.y += p.vy;
+            if (p.y >= T.waterY) {
+              p.y = T.waterY + 1;
+              p.inWater = true;
+              p.vy = p.sinkSpeed * 1.35;
+              p.vx *= 0.35;
+              state.ripples.push({ x: p.x, age: 0, amp: 2.8, speed: 1.8 });
+              audio.plop();
+            }
+          } else {
+            // Gentle feather-like drift (sideways speed stays slower than vertical fall)
+            const flutter = p.size > 5 ? 0.5 : 1.0;
+            p.swayPhase += 0.032;
+            const sway = Math.sin(p.swayPhase);
+            const glideSink = p.sinkSpeed * (1 - 0.15 * flutter * Math.abs(sway));
+            p.vy = lerp(p.vy, glideSink, 0.08);
+            p.vx = p.vx * CONFIG.food.waterDrag + sway * 0.032 * flutter;
+
+            // Filter surface waterfall nudges food slightly right near the waterline
+            if (p.y < T.waterY + 55 && p.x < FLT.waterfallRight) {
+              p.vx += FLT.surfacePush * (1 - (p.y - T.waterY) / 55);
+            }
+
+            // Bubbler column lifts food upward and scatters it sideways
+            const dxBub = p.x - BUB.x;
+            if (Math.abs(dxBub) < BUB.plumeHalfWidth && p.y < BUB.y) {
+              const strength = 1 - Math.abs(dxBub) / BUB.plumeHalfWidth;
+              p.vy -= BUB.updraft * (0.65 + 0.65 * strength);
+              p.vx += (dxBub >= 0 ? 1 : -1) * 0.032 * strength;
+            }
+
+            // Surprise updraft wake from rising beer-bottle burp bubbles
+            for (const bb of state.burpBubbles) {
+              if (!bb.big || bb.delay > 0) continue;
+              const dxB = p.x - bb.x;
+              const dyB = p.y - bb.y;
+              const distB = Math.hypot(dxB, dyB);
+              if (distB < CONFIG.bottle.burpWakeRadius) {
+                const strength = 1 - distB / CONFIG.bottle.burpWakeRadius;
+                p.vy -= 0.11 * strength;
+                p.vx += (dxB >= 0 ? 1 : -1) * 0.055 * strength;
+              }
+            }
+
+            // Filter intake suction pulls nearby food into the strainer
+            const dxF = FLT.intakeX - p.x;
+            const dyF = FLT.intakeY - p.y;
+            const distF = Math.hypot(dxF, dyF);
+            if (distF < FLT.suctionRadius && distF > 1) {
+              const pull = FLT.suctionPull * (1 - distF / FLT.suctionRadius) * 2.2;
+              p.vx += (dxF / distF) * pull;
+              p.vy += (dyF / distF) * pull;
+            }
+
+            p.x = clamp(p.x + p.vx, T.left + 8, T.right - 8);
+            p.y = Math.max(T.waterY + 2, p.y + p.vy);
+
+            // Sucked into filter intake
+            if (distF < 18) {
+              state.water = Math.max(0, state.water - CONFIG.meters.waterFilterPenalty);
+              state.streak = 0;
+              audio.foul();
+              continue;
+            }
+
+            // Start suction gulp when very close to the barracuda's mouth
+            if (Math.hypot(p.x - mouth.x, p.y - mouth.y) <= CONFIG.fish.biteRadius) {
+              p.gulping = true;
+              p.gulpFrames = 0;
+              state.fish.jawOpen = 0.95;
+              remaining.push(p);
+              continue;
+            }
+
+            // Settled uneaten on the beer bottle or sand bed
+            if (pointHitsBottle(p.x, p.y) || p.y >= sandSurfaceY(p.x) - 2) {
+              p.rotting = true;
+              p.rotFrames = CONFIG.food.rotFrames;
+              state.water = Math.max(0, state.water - CONFIG.meters.waterRotPenalty);
+              state.streak = 0;
+              audio.foul();
+            }
+          }
+
+          remaining.push(p);
+        }
+        state.foods = remaining;
+      }
+
+      function updateMeters() {
+        // Ambient underwater bubble blip
+        state.bubbleSoundTimer -= 1;
+        if (state.bubbleSoundTimer <= 0) {
+          audio.bubble();
+          state.bubbleSoundTimer = Math.floor(rand(65, 145));
+        }
+
+        // Hunger drain ramps gently with successful catches
+        const drain = CONFIG.meters.hungerDrainPerFrame + state.fed * CONFIG.meters.hungerRampPerCatch;
+        state.hunger = Math.max(0, state.hunger - drain);
+
+        // Warning beep when hunger or water is critically low
+        const danger = state.hunger <= CONFIG.meters.hungerWarning || state.water <= CONFIG.meters.waterWarning;
+        if (danger && state.hunger > 0 && state.water > 0) {
+          state.warningTimer -= 1;
+          if (state.warningTimer <= 0) {
+            audio.warning();
+            state.warningTimer = CONFIG.meters.warningBeepFrames;
+          }
+        } else {
+          state.warningTimer = 0;
+        }
+
+        if (state.hunger <= 0) {
+          state.fish.starved = true;
+          triggerGameOver('THE BARRACUDA STARVED', 'KEEP THE FISH FED');
+        } else if (state.water <= 0) {
+          triggerGameOver('TANK FOULED', 'TOO MUCH WASTED FOOD CLOGGED THE FILTER');
+        }
+      }
+
+      function stepSimulation() {
+        if (state.mode === 'paused') return;
+
+        state.animFrames += 1;
+        updateBubbles();
+        updateRipples();
+
+        if (state.mode !== 'playing') {
+          updateFish(true);
+          return;
+        }
+
+        state.frames += 1;
+        updateShaker();
+        updateFish(false);
+        updateFoods();
+        updateMeters();
+      }
+
+      // ---- Drawing Helpers ----------------------------------------------------
+
+      function drawPoly(c, pts, doFill = true, doStroke = true) {
+        c.beginPath();
+        pts.forEach(([x, y], i) => (i === 0 ? c.moveTo(x, y) : c.lineTo(x, y)));
+        c.closePath();
+        if (doFill) c.fill();
+        if (doStroke) c.stroke();
+      }
+
+      function roundedRectPath(c, x, y, w, h, r) {
+        c.beginPath();
+        c.moveTo(x + r, y);
+        c.lineTo(x + w - r, y);
+        c.quadraticCurveTo(x + w, y, x + w, y + r);
+        c.lineTo(x + w, y + h - r);
+        c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+        c.lineTo(x + r, y + h);
+        c.quadraticCurveTo(x, y + h, x, y + h - r);
+        c.lineTo(x, y + r);
+        c.quadraticCurveTo(x, y, x + r, y);
+        c.closePath();
+      }
+
+      // ---- Static Cached Layer 1: Basement Wall, Bar Counter & Bar Stools -----
+      // Rebuilt only on window resize — turns ~130 calls & 15 gradients into 1 drawImage per frame.
+
+      function drawBarCounter(c, su) {
+        const W = CONFIG.world.width;
+        const T = CONFIG.tank;
+        const extL = -Math.ceil(worldOffsetX / worldScale) - 40;
+        const extR = W + Math.ceil(worldOffsetX / worldScale) + 40;
+        const backY = TANK_BACK.bottom; // aligns seamlessly with the rear base of the tank
+
+        // Perspective varnished wood bar top receding from front edge (T.bottom) back to the wall (backY)
+        const topGrad = c.createLinearGradient(0, backY, 0, T.bottom);
+        topGrad.addColorStop(0, PALETTE.woodTopDark);
+        topGrad.addColorStop(0.45, PALETTE.woodTopMid);
+        topGrad.addColorStop(0.88, PALETTE.woodTopLight);
+        topGrad.addColorStop(1, '#5b402e');
+        c.fillStyle = topGrad;
+        c.fillRect(extL, backY, extR - extL, T.bottom - backY);
+
+        // Subtle horizontal wood-plank grain streaks across the perspective bar surface
+        c.strokeStyle = 'rgba(22, 13, 8, 0.26)';
+        c.lineWidth = 1.0 * su;
+        c.beginPath();
+        for (let gy = backY + 7; gy < T.bottom - 3; gy += 9) {
+          c.moveTo(extL, gy);
+          c.lineTo(extR, gy);
+        }
+        c.stroke();
+
+        // Wall-to-counter backsplash molding seam
+        c.strokeStyle = 'rgba(10, 6, 4, 0.75)';
+        c.lineWidth = 1.6 * su;
+        c.beginPath();
+        c.moveTo(extL, backY); c.lineTo(extR, backY);
+        c.stroke();
+
+        // Soft glossy cyan-teal reflection of the lit aquarium across the varnished wood counter
+        const tankRefl = c.createRadialGradient(W * 0.5, T.bottom - 8, 60, W * 0.5, T.bottom - 14, 480);
+        tankRefl.addColorStop(0, 'rgba(92, 190, 184, 0.22)');
+        tankRefl.addColorStop(0.65, 'rgba(56, 132, 134, 0.10)');
+        tankRefl.addColorStop(1, 'rgba(30, 60, 66, 0)');
+        c.fillStyle = tankRefl;
+        c.fillRect(extL, backY, extR - extL, T.bottom - backY);
+
+        // Grounded contact shadow where the heavy aquarium sits on the bar top
+        c.fillStyle = 'rgba(8, 5, 3, 0.52)';
+        drawPoly(c, [
+          [TANK_BACK.left - 8, backY + 2],
+          [TANK_BACK.right + 8, backY + 2],
+          [T.right + 14, T.bottom],
+          [T.left - 14, T.bottom]
+        ], true, false);
+
+        // Thick 3D bullnose front bar lip / fascia (T.bottom -> T.barBottom)
+        const lipGrad = c.createLinearGradient(0, T.bottom, 0, T.barBottom);
+        lipGrad.addColorStop(0, '#6a4b37');
+        lipGrad.addColorStop(0.18, PALETTE.woodFrontLight);
+        lipGrad.addColorStop(0.65, PALETTE.woodFrontDark);
+        lipGrad.addColorStop(1, '#140c08');
+        c.fillStyle = lipGrad;
+        c.fillRect(extL, T.bottom, extR - extL, T.barBottom - T.bottom);
+
+        // Crisp bevel specular catchlight along the top rounded front edge & routed groove
+        c.strokeStyle = 'rgba(182, 146, 114, 0.36)';
+        c.lineWidth = 1.4 * su;
+        c.beginPath();
+        c.moveTo(extL, T.bottom + 0.8); c.lineTo(extR, T.bottom + 0.8);
+        c.stroke();
+
+        c.strokeStyle = 'rgba(16, 10, 6, 0.62)';
+        c.lineWidth = 1.2 * su;
+        c.beginPath();
+        c.moveTo(extL, T.bottom + 9); c.lineTo(extR, T.bottom + 9);
+        c.moveTo(extL, T.barBottom); c.lineTo(extR, T.barBottom);
+        c.stroke();
+
+        c.strokeStyle = 'rgba(155, 118, 88, 0.16)';
+        c.lineWidth = 0.9 * su;
+        c.beginPath();
+        c.moveTo(extL, T.bottom + 10.5); c.lineTo(extR, T.bottom + 10.5);
+        c.stroke();
+      }
+
+      function drawBarStools(c, su) {
+        const H = CONFIG.world.height;
+        const sc = CONFIG.bar.propScale;
+        const topY = -46.5;
+        const botY = -20.5;
+        const cw = 48.4;
+
+        for (const sx of CONFIG.bar.stoolX) {
+          c.save();
+          c.translate(sx, H);
+          c.scale(sc * 1.1, sc);
+
+          // Soft ambient shadow cast onto the wainscoting behind the stool
+          c.fillStyle = 'rgba(5, 3, 2, 0.42)';
+          c.beginPath();
+          c.ellipse(3, -18, cw * 0.92, 26, 0, 0, TAU);
+          c.fill();
+
+          // Two rear depth legs (slightly recessed & darker for 3D perspective)
+          c.strokeStyle = '#181412';
+          c.lineWidth = (0.8 * su) / sc;
+          for (const [tx1, tx2, bx1, bx2] of STOOL_REAR_LEGS) {
+            const backLeg = c.createLinearGradient(tx1, 0, tx2, 0);
+            backLeg.addColorStop(0, '#201e1d');
+            backLeg.addColorStop(0.5, '#3b3734');
+            backLeg.addColorStop(1, '#171514');
+            c.fillStyle = backLeg;
+            drawPoly(c, [[tx1, botY + 2], [tx2, botY + 2], [bx2, 0], [bx1, 0]], true, true);
+          }
+
+          // Chrome tubular footrest ring connecting the legs
+          const ringGrad = c.createLinearGradient(0, -10.5, 0, -6.5);
+          ringGrad.addColorStop(0, '#8d9296');
+          ringGrad.addColorStop(0.5, '#4b4e52');
+          ringGrad.addColorStop(1, '#26282b');
+          c.fillStyle = ringGrad;
+          c.fillRect(-35.5, -9.5, 71, 3.2);
+
+          // Front sturdy cylindrical tapered chrome-and-wood legs
+          for (const [tx1, tx2, bx1, bx2] of STOOL_FRONT_LEGS) {
+            const legGrad = c.createLinearGradient(tx1, 0, tx2, 0);
+            legGrad.addColorStop(0, '#2a221d');
+            legGrad.addColorStop(0.35, '#6b5545');
+            legGrad.addColorStop(0.62, '#4a392d');
+            legGrad.addColorStop(1, '#1d1612');
+            c.fillStyle = legGrad;
+            c.strokeStyle = 'rgba(18, 12, 9, 0.85)';
+            c.lineWidth = (0.9 * su) / sc;
+            drawPoly(c, [[tx1, botY], [tx2, botY], [bx2, 0], [bx1, 0]], true, true);
+          }
+
+          // Thick 3D rounded vinyl padded cushion skirt
+          const cushGrad = c.createLinearGradient(-cw, topY, cw, botY);
+          cushGrad.addColorStop(0, PALETTE.stoolMid);
+          cushGrad.addColorStop(0.32, PALETTE.stoolTop);
+          cushGrad.addColorStop(0.7, PALETTE.stoolMid);
+          cushGrad.addColorStop(1, PALETTE.stoolDark);
+          c.fillStyle = cushGrad;
+          c.strokeStyle = '#1b0d09';
+          c.lineWidth = (1.15 * su) / sc;
+
+          c.beginPath();
+          c.moveTo(-cw + 7, topY);
+          c.lineTo(cw - 7, topY);
+          c.quadraticCurveTo(cw, topY, cw, topY + 7);
+          c.lineTo(cw, botY - 3);
+          c.quadraticCurveTo(cw, botY, cw - 3.5, botY);
+          c.lineTo(-cw + 3.5, botY);
+          c.quadraticCurveTo(-cw, botY, -cw, botY - 3);
+          c.lineTo(-cw, topY + 7);
+          c.quadraticCurveTo(-cw, topY, -cw + 7, topY);
+          c.closePath();
+          c.fill();
+          c.stroke();
+
+          // Rounded 3D top crown ellipse catching cool aquarium + overhead basement sheen
+          const crownGrad = c.createRadialGradient(-8, topY + 3, 4, 0, topY + 5, cw * 0.95);
+          crownGrad.addColorStop(0, 'rgba(166, 118, 102, 0.45)');
+          crownGrad.addColorStop(0.55, 'rgba(116, 68, 56, 0.22)');
+          crownGrad.addColorStop(1, 'rgba(30, 14, 10, 0)');
+          c.fillStyle = crownGrad;
+          c.beginPath();
+          c.ellipse(0, topY + 5.5, cw - 3, 6.2, 0, 0, TAU);
+          c.fill();
+
+          // Underside shadow band below lower piping seam
+          c.fillStyle = 'rgba(12, 5, 3, 0.42)';
+          c.fillRect(-cw + 1.5, botY - 4.2, (cw - 1.5) * 2, 3.8);
+
+          // Stitched vinyl welt piping seam
+          c.strokeStyle = PALETTE.stoolPiping;
+          c.lineWidth = (0.9 * su) / sc;
+          c.beginPath();
+          c.moveTo(-cw + 1, botY - 4.5);
+          c.lineTo(cw - 1, botY - 4.5);
+          c.stroke();
+
+          c.restore();
+        }
+      }
+
+      function ensureBackdropCache() {
+        if (!backdropDirty) return;
+        backdropDirty = false;
+
+        backdropCanvas.width = Math.max(1, Math.round(viewW * dpr));
+        backdropCanvas.height = Math.max(1, Math.round(viewH * dpr));
+        backdropCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        const rctx = backdropCtx;
+        const W = CONFIG.world.width;
+        const H = CONFIG.world.height;
+        const T = CONFIG.tank;
+        const su = 1 / worldScale;
+        const wallLeft = -Math.ceil(worldOffsetX / worldScale) - 80;
+        const wallRight = W + Math.ceil(worldOffsetX / worldScale) + 80;
+        const wallTop = -Math.ceil(worldOffsetY / worldScale) - 60;
+        const wallBot = H + Math.ceil(worldOffsetY / worldScale) + 60;
+
+        // 1. Soft-focus blurred wood-paneled basement wall & wainscoting
+        rctx.save();
+        rctx.translate(worldOffsetX, worldOffsetY);
+        rctx.scale(worldScale, worldScale);
+        applyBlur(rctx, 1.15);
+
+        const wallGrad = rctx.createLinearGradient(0, wallTop, 0, TANK_BACK.bottom);
+        wallGrad.addColorStop(0, PALETTE.wallTop);
+        wallGrad.addColorStop(1, PALETTE.wallBot);
+        rctx.fillStyle = wallGrad;
+        rctx.fillRect(wallLeft, wallTop, wallRight - wallLeft, wallBot - wallTop);
+
+        // Vertical basement wood-paneling planks & grooves (darker stripes 2x wider than lighter planks)
+        const lightW = 46;
+        const darkW = lightW * 2;
+        const cycleW = lightW + darkW;
+        const firstCycle = Math.floor(wallLeft / cycleW) * cycleW;
+        for (let px = firstCycle; px < wallRight; px += cycleW) {
+          rctx.fillStyle = 'rgba(68, 46, 31, 0.16)';
+          rctx.fillRect(px, wallTop, lightW, TANK_BACK.bottom - wallTop + 20);
+          rctx.fillStyle = 'rgba(14, 9, 6, 0.22)';
+          rctx.fillRect(px + lightW, wallTop, darkW, TANK_BACK.bottom - wallTop + 20);
+
+          for (const seamX of [px, px + lightW]) {
+            rctx.strokeStyle = 'rgba(10, 6, 4, 0.68)';
+            rctx.lineWidth = 1.6 * su;
+            rctx.beginPath();
+            rctx.moveTo(seamX, wallTop); rctx.lineTo(seamX, TANK_BACK.bottom + 20);
+            rctx.stroke();
+            rctx.strokeStyle = 'rgba(112, 80, 56, 0.14)';
+            rctx.lineWidth = 1.0 * su;
+            rctx.beginPath();
+            rctx.moveTo(seamX + 2, wallTop); rctx.lineTo(seamX + 2, TANK_BACK.bottom + 20);
+            rctx.stroke();
+          }
+        }
+
+        // Cool-aqua fluorescent ambient glow spilled from the aquarium hood onto the paneling
+        const wallGlow = rctx.createRadialGradient(W * 0.5, T.top + 180, 120, W * 0.5, T.top + 220, 620);
+        wallGlow.addColorStop(0, 'rgba(64, 150, 146, 0.24)');
+        wallGlow.addColorStop(0.55, 'rgba(38, 96, 98, 0.10)');
+        wallGlow.addColorStop(1, 'rgba(20, 40, 44, 0)');
+        rctx.fillStyle = wallGlow;
+        rctx.fillRect(wallLeft, wallTop, wallRight - wallLeft, TANK_BACK.bottom - wallTop + 40);
+
+        // Soft recessed wainscot bar front below the counter overhang
+        const wainGrad = rctx.createLinearGradient(0, T.barBottom, 0, wallBot);
+        wainGrad.addColorStop(0, '#180f0a');
+        wainGrad.addColorStop(0.28, '#2b1c13');
+        wainGrad.addColorStop(1, '#150d08');
+        rctx.fillStyle = wainGrad;
+        rctx.fillRect(wallLeft, T.barBottom, wallRight - wallLeft, wallBot - T.barBottom);
+
+        for (let px = -50; px < W + 140; px += 140) {
+          rctx.fillStyle = 'rgba(15, 9, 6, 0.35)';
+          rctx.fillRect(px + 14, T.barBottom + 18, 112, wallBot - T.barBottom);
+          rctx.strokeStyle = 'rgba(108, 76, 52, 0.22)';
+          rctx.lineWidth = 1.2 * su;
+          rctx.strokeRect(px + 14, T.barBottom + 18, 112, wallBot - T.barBottom);
+          rctx.strokeStyle = 'rgba(8, 5, 3, 0.72)';
+          rctx.lineWidth = 1.8 * su;
+          rctx.beginPath();
+          rctx.moveTo(px, T.barBottom); rctx.lineTo(px, wallBot);
+          rctx.stroke();
+        }
+
+        // Deep overhang cast shadow directly under the bar counter lip
+        const lipShadow = rctx.createLinearGradient(0, T.barBottom, 0, T.barBottom + 44);
+        lipShadow.addColorStop(0, 'rgba(5, 3, 2, 0.82)');
+        lipShadow.addColorStop(0.5, 'rgba(5, 3, 2, 0.35)');
+        lipShadow.addColorStop(1, 'rgba(5, 3, 2, 0)');
+        rctx.fillStyle = lipShadow;
+        rctx.fillRect(wallLeft, T.barBottom, wallRight - wallLeft, 44);
+        rctx.restore();
+
+        // Warm basement wash + subtle corner vignette behind the bar
+        rctx.fillStyle = 'rgba(20, 14, 10, 0.14)';
+        rctx.fillRect(0, 0, viewW, viewH);
+        const vig = rctx.createRadialGradient(
+          viewW * 0.5, viewH * 0.48, Math.min(viewW, viewH) * 0.28,
+          viewW * 0.5, viewH * 0.5, Math.max(viewW, viewH) * 0.76
+        );
+        vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+        vig.addColorStop(1, 'rgba(8, 5, 3, 0.46)');
+        rctx.fillStyle = vig;
+        rctx.fillRect(0, 0, viewW, viewH);
+
+        // 2. Crisp 3D wooden bar counter & stools baked on top of the washed basement wall
+        rctx.save();
+        rctx.translate(worldOffsetX, worldOffsetY);
+        rctx.scale(worldScale, worldScale);
+        drawBarCounter(rctx, su);
+        drawBarStools(rctx, su);
+        rctx.restore();
+      }
+
+      // ---- Static Cached Layer 2 & 3: 500 Pebbles, Sand Bed, Bottle & Air-Stone
+      // Rebuilt only on window resize or new game — eliminates ~2,600 draw calls per frame.
+
+      function drawFloorPebble(c, pb) {
+        const [hi, lo] = PALETTE.pebbles[pb.shade];
+        c.save();
+        c.translate(pb.x, pb.y);
+        c.rotate(pb.rot);
+        c.globalAlpha = lerp(0.92, 0.48, pb.depthT);
+        c.fillStyle = lo;
+        c.beginPath();
+        c.ellipse(0, 0.6, pb.rx, pb.ry, 0, 0, TAU);
+        c.fill();
+        c.fillStyle = hi;
+        c.beginPath();
+        c.ellipse(-pb.rx * 0.16, -pb.ry * 0.18, pb.rx * 0.72, pb.ry * 0.62, 0, 0, TAU);
+        c.fill();
+        c.restore();
+      }
+
+      function drawBeerBottle(c, su) {
+        const B = CONFIG.bottle;
+        const half = B.length / 2;
+        const r = B.radius;
+        const sc = B.scale;
+
+        c.save();
+        c.translate(B.x, B.y);
+        c.rotate(B.angle);
+        c.scale(sc, sc);
+
+        // Grounded contact shadow nestled into the aquarium sand beneath the bottle
+        c.fillStyle = 'rgba(6, 14, 15, 0.56)';
+        c.beginPath();
+        c.ellipse(-6, r + 2, half * 0.96, 8.5, 0, 0, TAU);
+        c.fill();
+
+        const traceBottle = () => {
+          c.beginPath();
+          c.moveTo(-half + 6.5, -r);
+          c.lineTo(-4, -r);
+          c.bezierCurveTo(14, -r, 20, -10, 36, -8.5);
+          c.lineTo(half - 11.5, -7.2);
+          c.quadraticCurveTo(half - 8.5, -9.8, half - 5.5, -9.2);
+          c.lineTo(half, -8.4);
+          c.lineTo(half, 8.4);
+          c.lineTo(half - 5.5, 9.2);
+          c.quadraticCurveTo(half - 8.5, 9.8, half - 11.5, 7.2);
+          c.lineTo(36, 8.5);
+          c.bezierCurveTo(20, 10, 14, r, -4, r);
+          c.lineTo(-half + 6.5, r);
+          c.quadraticCurveTo(-half, r, -half, r - 6);
+          c.lineTo(-half, -r + 6);
+          c.quadraticCurveTo(-half, -r, -half + 6.5, -r);
+          c.closePath();
+        };
+
+        // Cylindrical translucent amber glass fill (dark thick edges, warm backlit honey-amber core)
+        const glassGrad = c.createLinearGradient(0, -r, 0, r);
+        glassGrad.addColorStop(0, '#361a08');
+        glassGrad.addColorStop(0.18, '#7a3f15');
+        glassGrad.addColorStop(0.42, '#a65c1e');
+        glassGrad.addColorStop(0.68, '#6b3410');
+        glassGrad.addColorStop(1, '#261206');
+        c.fillStyle = glassGrad;
+        c.strokeStyle = 'rgba(28, 14, 6, 0.85)';
+        c.lineWidth = (1.35 * su) / sc;
+        traceBottle();
+        c.fill();
+        c.stroke();
+
+        // Clip interior details to bottle silhouette
+        c.save();
+        traceBottle();
+        c.clip();
+
+        // Dark hollow opening at the lip mouth where air burps emerge
+        c.fillStyle = '#120b06';
+        c.beginPath();
+        c.ellipse(half - 0.5, 0, 2.6, 6.8, 0, 0, TAU);
+        c.fill();
+
+        // Deep concave glass punt shadow at the base heel
+        const puntGrad = c.createRadialGradient(-half + 3, 0, 2, -half + 6, 0, r * 0.9);
+        puntGrad.addColorStop(0, 'rgba(18, 8, 3, 0.72)');
+        puntGrad.addColorStop(0.7, 'rgba(42, 20, 8, 0.25)');
+        puntGrad.addColorStop(1, 'rgba(42, 20, 8, 0)');
+        c.fillStyle = puntGrad;
+        c.fillRect(-half, -r, 22, r * 2);
+
+        // Weathered gold-foil neck band
+        const neckBand = c.createLinearGradient(0, -9, 0, 9);
+        neckBand.addColorStop(0, '#6a562c');
+        neckBand.addColorStop(0.4, '#c7aa64');
+        neckBand.addColorStop(1, '#4b3b1c');
+        c.fillStyle = neckBand;
+        c.fillRect(46, -9, 14, 18);
+
+        // Wrapped curved vintage "BEER" paper label (shaded top & bottom to wrap around the 3D cylinder)
+        const lx = -66, lw = 54, lh = 35;
+        const lblGrad = c.createLinearGradient(0, -lh / 2, 0, lh / 2);
+        lblGrad.addColorStop(0, '#8d8167');
+        lblGrad.addColorStop(0.26, '#dcd0b3');
+        lblGrad.addColorStop(0.55, '#cfc1a0');
+        lblGrad.addColorStop(1, '#756a54');
+        c.fillStyle = lblGrad;
+        c.fillRect(lx, -lh / 2, lw, lh);
+
+        c.strokeStyle = '#5f251b';
+        c.lineWidth = (1.1 * su) / sc;
+        c.strokeRect(lx + 1, -lh / 2 + 1, lw - 2, lh - 2);
+        c.beginPath();
+        c.moveTo(lx + 3.5, -lh / 2 + 4.5); c.lineTo(lx + lw - 3.5, -lh / 2 + 4.5);
+        c.moveTo(lx + 3.5, lh / 2 - 4.5); c.lineTo(lx + lw - 3.5, lh / 2 - 4.5);
+        c.stroke();
+
+        c.fillStyle = '#331710';
+        c.font = `bold 15px ${MONO_FONT}`;
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillText('BEER', lx + lw / 2, 1);
+
+        // Glossy top-edge glass specular streak running from heel up shoulder & neck
+        c.strokeStyle = 'rgba(235, 246, 238, 0.42)';
+        c.lineWidth = 3.2;
+        c.lineCap = 'round';
+        c.beginPath();
+        c.moveTo(-half + 10, -r + 5.5);
+        c.lineTo(-4, -r + 5.5);
+        c.bezierCurveTo(13, -r + 5.5, 19, -5.5, 36, -4.5);
+        c.lineTo(half - 13, -3.8);
+        c.stroke();
+
+        // Subtle cool teal aquarium bounce light along the lower belly edge
+        c.strokeStyle = 'rgba(132, 212, 206, 0.22)';
+        c.lineWidth = 2.0;
+        c.beginPath();
+        c.moveTo(-half + 10, r - 4);
+        c.lineTo(-4, r - 4);
+        c.stroke();
+
+        c.restore();
+
+        // Subtle glass punt & collar rings
+        c.strokeStyle = 'rgba(225, 184, 130, 0.35)';
+        c.lineWidth = (0.95 * su) / sc;
+        c.beginPath();
+        c.moveTo(-half + 6, -r + 5); c.quadraticCurveTo(-half + 10, 0, -half + 6, r - 5);
+        c.moveTo(half - 11.5, -7.2); c.lineTo(half - 11.5, 7.2);
+        c.stroke();
+
+        c.restore();
+      }
+
+      function drawBubblerBase(c, su) {
+        const BUB = CONFIG.bubbler;
+
+        // Cast shadow under the air-stone block
+        c.fillStyle = 'rgba(8, 16, 18, 0.45)';
+        c.beginPath();
+        c.ellipse(BUB.x + 1, BUB.y + 6, 26, 4.5, 0, 0, TAU);
+        c.fill();
+
+        // 3D porous blue-gray air-stone block (top bevel face + front face)
+        c.fillStyle = '#6f8b92';
+        c.strokeStyle = '#25353a';
+        c.lineWidth = 1.0 * su;
+        drawPoly(c, [
+          [BUB.x - 18, BUB.y - 12],
+          [BUB.x + 18, BUB.y - 12],
+          [BUB.x + 22, BUB.y - 7],
+          [BUB.x - 22, BUB.y - 7]
+        ], true, true);
+
+        const stGrad = c.createLinearGradient(BUB.x - 22, BUB.y - 7, BUB.x + 22, BUB.y + 6);
+        stGrad.addColorStop(0, '#5a747c');
+        stGrad.addColorStop(0.5, '#465d64');
+        stGrad.addColorStop(1, '#2f4147');
+        c.fillStyle = stGrad;
+        c.fillRect(BUB.x - 22, BUB.y - 7, 44, 13);
+        c.strokeRect(BUB.x - 22, BUB.y - 7, 44, 13);
+
+        // Porous effervescent texture dots
+        c.fillStyle = 'rgba(215, 246, 248, 0.55)';
+        for (let bx = BUB.x - 14; bx <= BUB.x + 14; bx += 7) {
+          c.fillRect(bx, BUB.y - 3, 2, 2);
+        }
+      }
+
+      function ensureGravelCaches() {
+        if (!gravelDirty) return;
+        gravelDirty = false;
+
+        const T = CONFIG.tank;
+        const B = TANK_BACK;
+        const sand = state.sand;
+        const su = 1 / worldScale;
+        const scale = dpr * worldScale;
+        const gw = T.right - T.left;
+        const pxW = Math.max(1, Math.round(gw * scale));
+        const pxH = Math.max(1, Math.round(GRAVEL_H * scale));
+
+        // 1. Back gravel layer (receding 3D sand bed + back-to-mid floor pebbles behind bottle)
+        gravelBackCanvas.width = pxW;
+        gravelBackCanvas.height = pxH;
+        gravelBackCtx.setTransform(scale, 0, 0, scale, -T.left * scale, -GRAVEL_TOP * scale);
+        gravelBackCtx.clearRect(T.left, GRAVEL_TOP, gw, GRAVEL_H);
+
+        const bedGrad = gravelBackCtx.createLinearGradient(0, B.sandY, 0, T.sandY + 8);
+        bedGrad.addColorStop(0, '#3a4239');
+        bedGrad.addColorStop(0.45, '#5e5b48');
+        bedGrad.addColorStop(1, '#8c7a5c');
+        gravelBackCtx.fillStyle = bedGrad;
+        gravelBackCtx.beginPath();
+        gravelBackCtx.moveTo(B.left, B.sandY);
+        gravelBackCtx.lineTo(B.right, B.sandY);
+        gravelBackCtx.lineTo(T.right, sand[sand.length - 1].y);
+        for (let i = sand.length - 1; i >= 0; i--) gravelBackCtx.lineTo(sand[i].x, sand[i].y);
+        gravelBackCtx.closePath();
+        gravelBackCtx.fill();
+
+        for (const pb of state.floorPebbles) {
+          if (pb.depthT >= 0.34) drawFloorPebble(gravelBackCtx, pb);
+        }
+
+        // 2. Front gravel layer (beer bottle, air-stone, foreground floor pebbles & 290 front cross-section pebbles)
+        gravelFrontCanvas.width = pxW;
+        gravelFrontCanvas.height = pxH;
+        gravelFrontCtx.setTransform(scale, 0, 0, scale, -T.left * scale, -GRAVEL_TOP * scale);
+        gravelFrontCtx.clearRect(T.left, GRAVEL_TOP, gw, GRAVEL_H);
+
+        drawBeerBottle(gravelFrontCtx, su);
+        drawBubblerBase(gravelFrontCtx, su);
+
+        for (const pb of state.floorPebbles) {
+          if (pb.depthT < 0.34) drawFloorPebble(gravelFrontCtx, pb);
+        }
+
+        const crossGrad = gravelFrontCtx.createLinearGradient(0, T.sandY - 6, 0, T.bottom - 10);
+        crossGrad.addColorStop(0, '#78664b');
+        crossGrad.addColorStop(0.35, '#594b37');
+        crossGrad.addColorStop(1, '#3b3123');
+        gravelFrontCtx.fillStyle = crossGrad;
+        gravelFrontCtx.beginPath();
+        sand.forEach((p, i) => (i === 0 ? gravelFrontCtx.moveTo(p.x, p.y) : gravelFrontCtx.lineTo(p.x, p.y)));
+        gravelFrontCtx.lineTo(T.right, T.bottom - 8);
+        gravelFrontCtx.lineTo(T.left, T.bottom - 8);
+        gravelFrontCtx.closePath();
+        gravelFrontCtx.fill();
+
+        gravelFrontCtx.strokeStyle = 'rgba(202, 186, 150, 0.55)';
+        gravelFrontCtx.lineWidth = 1.4 * su;
+        gravelFrontCtx.beginPath();
+        sand.forEach((p, i) => (i === 0 ? gravelFrontCtx.moveTo(p.x, p.y) : gravelFrontCtx.lineTo(p.x, p.y)));
+        gravelFrontCtx.stroke();
+
+        for (const pb of state.pebbles) {
+          const [hi, lo] = PALETTE.pebbles[pb.shade];
+          gravelFrontCtx.save();
+          gravelFrontCtx.translate(pb.x, pb.y);
+          gravelFrontCtx.rotate(pb.rot);
+          gravelFrontCtx.fillStyle = lo;
+          gravelFrontCtx.beginPath();
+          gravelFrontCtx.ellipse(0, 0, pb.rx, pb.ry, 0, 0, TAU);
+          gravelFrontCtx.fill();
+          gravelFrontCtx.fillStyle = hi;
+          gravelFrontCtx.beginPath();
+          gravelFrontCtx.ellipse(-pb.rx * 0.2, -pb.ry * 0.22, pb.rx * 0.68, pb.ry * 0.58, 0, 0, TAU);
+          gravelFrontCtx.fill();
+          gravelFrontCtx.strokeStyle = 'rgba(24, 18, 12, 0.45)';
+          gravelFrontCtx.lineWidth = 0.7 * su;
+          gravelFrontCtx.beginPath();
+          gravelFrontCtx.ellipse(0, 0, pb.rx, pb.ry, 0, 0, TAU);
+          gravelFrontCtx.stroke();
+          gravelFrontCtx.restore();
+        }
+      }
+
+      // ---- Static Cached Layer 4: Tank Frame, Filter Housing, Pint Glass & Control Band
+      // Rebuilt only on window resize — eliminates per-frame measureText() & static foreground gradients.
+
+      function drawTankFrame(c, su) {
+        const T = CONFIG.tank;
+
+        // Subtle cool glass refraction along front left/right pane edges
+        const edgeL = c.createLinearGradient(T.left, 0, T.left + 12, 0);
+        edgeL.addColorStop(0, 'rgba(182, 242, 238, 0.28)');
+        edgeL.addColorStop(1, 'rgba(182, 242, 238, 0)');
+        c.fillStyle = edgeL;
+        c.fillRect(T.left + 2, T.top + 10, 10, T.bottom - T.top - 20);
+
+        const edgeR = c.createLinearGradient(T.right, 0, T.right - 12, 0);
+        edgeR.addColorStop(0, 'rgba(182, 242, 238, 0.28)');
+        edgeR.addColorStop(1, 'rgba(182, 242, 238, 0)');
+        c.fillStyle = edgeR;
+        c.fillRect(T.right - 12, T.top + 10, 10, T.bottom - T.top - 20);
+
+        // Translucent diagonal glass specular reflection bands in the upper-right pane
+        c.save();
+        c.beginPath();
+        c.rect(T.left + 6, T.top + 10, T.right - T.left - 12, T.bottom - T.top - 20);
+        c.clip();
+        c.fillStyle = 'rgba(225, 250, 248, 0.08)';
+        drawPoly(c, [
+          [T.right - 92, T.waterY + 12],
+          [T.right - 66, T.waterY + 12],
+          [T.right - 12, T.waterY + 66],
+          [T.right - 12, T.waterY + 92]
+        ], true, false);
+        c.fillStyle = 'rgba(225, 250, 248, 0.05)';
+        drawPoly(c, [
+          [T.right - 52, T.waterY + 12],
+          [T.right - 40, T.waterY + 12],
+          [T.right - 12, T.waterY + 40],
+          [T.right - 12, T.waterY + 52]
+        ], true, false);
+        c.restore();
+
+        // Low-profile fluorescent aquarium hood glow strip under the top trim
+        const hoodGlow = c.createLinearGradient(0, T.top + 10, 0, T.top + 38);
+        hoodGlow.addColorStop(0, 'rgba(195, 250, 246, 0.34)');
+        hoodGlow.addColorStop(1, 'rgba(195, 250, 246, 0)');
+        c.fillStyle = hoodGlow;
+        c.fillRect(T.left + 64, T.top + 10, T.right - T.left - 76, 28);
+
+        // Molded dark espresso/black 3D top & bottom aquarium trim bands
+        const topTrim = c.createLinearGradient(0, T.top, 0, T.top + 11);
+        topTrim.addColorStop(0, '#3a332e');
+        topTrim.addColorStop(0.35, '#1d1917');
+        topTrim.addColorStop(1, '#0e0c0b');
+        c.fillStyle = topTrim;
+        c.fillRect(T.left + 52, T.top, T.right - (T.left + 52), 11);
+
+        const botTrim = c.createLinearGradient(0, T.bottom - 11, 0, T.bottom);
+        botTrim.addColorStop(0, '#3a332e');
+        botTrim.addColorStop(0.35, '#1b1715');
+        botTrim.addColorStop(1, '#0d0b0a');
+        c.fillStyle = botTrim;
+        c.fillRect(T.left, T.bottom - 11, T.right - T.left, 11);
+
+        // Crisp highlight ridges along trim bezels & inner glass corners
+        c.strokeStyle = 'rgba(175, 165, 152, 0.34)';
+        c.lineWidth = 1.0 * su;
+        c.beginPath();
+        c.moveTo(T.left + 52, T.top + 1); c.lineTo(T.right, T.top + 1);
+        c.moveTo(T.left, T.bottom - 10); c.lineTo(T.right, T.bottom - 10);
+        c.stroke();
+
+        // Vertical outer dark frame pillars & glass outline
+        c.strokeStyle = '#241f1c';
+        c.lineWidth = 3.8 * su;
+        c.strokeRect(T.left, T.top, T.right - T.left, T.bottom - T.top);
+
+        c.strokeStyle = 'rgba(165, 205, 204, 0.28)';
+        c.lineWidth = 1.0 * su;
+        c.beginPath();
+        c.moveTo(T.left + 2, T.top + 11); c.lineTo(T.left + 2, T.bottom - 11);
+        c.moveTo(T.right - 2, T.top + 11); c.lineTo(T.right - 2, T.bottom - 11);
+        c.stroke();
+      }
+
+      function drawFilterHousing(c, su) {
+        const T = CONFIG.tank;
+        const fx = T.left - 34, fy = T.top - 10, fw = 86, fh = 56;
+
+        // Soft cast shadow behind housing onto the tank glass & basement wall
+        c.fillStyle = 'rgba(6, 10, 12, 0.42)';
+        roundedRectPath(c, fx + 3, fy + 5, fw + 2, fh + 2, 4);
+        c.fill();
+
+        // 3D top beveled lid face
+        const lidGrad = c.createLinearGradient(fx, fy - 7, fx, fy + 4);
+        lidGrad.addColorStop(0, '#5a5f64');
+        lidGrad.addColorStop(1, '#32363a');
+        c.fillStyle = lidGrad;
+        c.strokeStyle = '#181a1c';
+        c.lineWidth = 1.2 * su;
+        drawPoly(c, [[fx + 6, fy - 6], [fx + fw - 4, fy - 6], [fx + fw, fy + 2], [fx, fy + 2]], true, true);
+
+        // Front smoked-plastic body with cylindrical sheen
+        const bodyGrad = c.createLinearGradient(fx, fy, fx + fw, fy + fh);
+        bodyGrad.addColorStop(0, '#44484d');
+        bodyGrad.addColorStop(0.45, '#2d3034');
+        bodyGrad.addColorStop(1, '#1c1e21');
+        c.fillStyle = bodyGrad;
+        roundedRectPath(c, fx, fy + 2, fw, fh - 2, 3);
+        c.fill();
+        c.stroke();
+
+        // Glossy vertical reflection & lid groove detail
+        c.fillStyle = 'rgba(210, 224, 230, 0.12)';
+        c.fillRect(fx + 6, fy + 6, 10, fh - 12);
+        c.strokeStyle = 'rgba(180, 192, 200, 0.28)';
+        c.lineWidth = 1.0 * su;
+        c.beginPath();
+        c.moveTo(fx + 2, fy + 3); c.lineTo(fx + fw - 2, fy + 3);
+        c.moveTo(fx + 12, fy - 3); c.lineTo(fx + 46, fy - 3);
+        c.stroke();
+      }
+
+      function drawPintGlass(c, su) {
+        const sc = CONFIG.bar.propScale;
+        c.save();
+        c.translate(CONFIG.bar.glassX, CONFIG.tank.bottom - 3);
+        c.scale(sc, sc);
+
+        // Contact shadow + warm golden amber caustic cast onto the wooden bar top
+        c.fillStyle = 'rgba(8, 5, 3, 0.56)';
+        c.beginPath();
+        c.ellipse(3, 1.5, 19, 4.8, 0, 0, TAU);
+        c.fill();
+
+        const caustic = c.createRadialGradient(-2, 1, 2, -2, 1, 24);
+        caustic.addColorStop(0, 'rgba(218, 146, 44, 0.28)');
+        caustic.addColorStop(1, 'rgba(218, 146, 44, 0)');
+        c.fillStyle = caustic;
+        c.beginPath();
+        c.ellipse(-2, 1, 24, 5.5, 0, 0, TAU);
+        c.fill();
+
+        // Back glass wall tint
+        c.fillStyle = 'rgba(210, 224, 226, 0.12)';
+        drawPoly(c, [[-15, 0], [-20, -68], [20, -68], [15, 0]], true, false);
+
+        // Golden-amber beer body with glowing translucent center & dark refracted glass edges
+        const beerGrad = c.createLinearGradient(-19, 0, 19, 0);
+        beerGrad.addColorStop(0, '#6a380c');
+        beerGrad.addColorStop(0.18, '#b86c19');
+        beerGrad.addColorStop(0.46, '#e8a436');
+        beerGrad.addColorStop(0.72, '#c5771d');
+        beerGrad.addColorStop(1, '#582d09');
+        c.fillStyle = beerGrad;
+        c.beginPath();
+        c.moveTo(-15.6, -8);
+        c.lineTo(-19, -54);
+        c.quadraticCurveTo(-12.7, -51.5, -6.3, -54);
+        c.quadraticCurveTo(0, -56.5, 6.3, -54);
+        c.quadraticCurveTo(12.7, -51.5, 19, -54);
+        c.lineTo(15.6, -8);
+        c.ellipse(0, -8, 15.6, 2.8, 0, 0, Math.PI);
+        c.closePath();
+        c.fill();
+
+        const beerDepth = c.createLinearGradient(0, -54, 0, -8);
+        beerDepth.addColorStop(0, 'rgba(255, 220, 128, 0.16)');
+        beerDepth.addColorStop(1, 'rgba(40, 16, 4, 0.34)');
+        c.fillStyle = beerDepth;
+        c.fill();
+
+        // Creamy 3D foamy beer head with warm shadow underside
+        const foamGrad = c.createLinearGradient(-20, -68, 20, -52);
+        foamGrad.addColorStop(0, '#cfc3ab');
+        foamGrad.addColorStop(0.35, '#f2ead9');
+        foamGrad.addColorStop(0.75, '#ddd2bc');
+        foamGrad.addColorStop(1, '#9e927c');
+        c.fillStyle = foamGrad;
+        c.beginPath();
+        c.moveTo(-20, -68);
+        c.lineTo(20, -68);
+        c.lineTo(19, -54);
+        c.quadraticCurveTo(12.7, -51.5, 6.3, -54);
+        c.quadraticCurveTo(0, -56.5, -6.3, -54);
+        c.quadraticCurveTo(-12.7, -51.5, -19, -54);
+        c.closePath();
+        c.fill();
+
+        // Elliptical top foam crown inside the rim
+        c.fillStyle = '#f5efe2';
+        c.beginPath();
+        c.ellipse(0, -68, 19.6, 3.4, 0, 0, TAU);
+        c.fill();
+
+        // Heavy solid glass base block with refracted amber light
+        const baseGrad = c.createLinearGradient(-15, -8, 15, 0);
+        baseGrad.addColorStop(0, 'rgba(130, 148, 150, 0.45)');
+        baseGrad.addColorStop(0.45, 'rgba(222, 186, 122, 0.42)');
+        baseGrad.addColorStop(1, 'rgba(92, 108, 112, 0.48)');
+        c.fillStyle = baseGrad;
+        c.beginPath();
+        c.moveTo(-15.6, -8);
+        c.lineTo(-15, 0);
+        c.ellipse(0, 0, 15, 3.0, 0, Math.PI, 0, true);
+        c.lineTo(15.6, -8);
+        c.ellipse(0, -8, 15.6, 2.8, 0, 0, Math.PI);
+        c.closePath();
+        c.fill();
+
+        // Carbonation bubbles catching light inside the golden beer
+        c.fillStyle = 'rgba(255, 245, 210, 0.65)';
+        for (const [bx, by, br] of PINT_BUBBLES) {
+          c.beginPath();
+          c.arc(bx, by, br, 0, TAU);
+          c.fill();
+        }
+
+        // Broad curved left specular highlight + glass silhouette rim
+        const specL = c.createLinearGradient(-16, 0, -9, 0);
+        specL.addColorStop(0, 'rgba(255, 255, 255, 0.04)');
+        specL.addColorStop(0.45, 'rgba(255, 252, 242, 0.34)');
+        specL.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        c.fillStyle = specL;
+        drawPoly(c, [[-16.8, -64], [-11.5, -64], [-9.2, -10], [-13.2, -10]], true, false);
+
+        c.strokeStyle = 'rgba(230, 242, 244, 0.52)';
+        c.lineWidth = (1.0 * su) / sc;
+        c.beginPath();
+        c.moveTo(-15, 0); c.lineTo(-20, -68);
+        c.moveTo(15, 0); c.lineTo(20, -68);
+        c.stroke();
+
+        c.strokeStyle = 'rgba(242, 248, 248, 0.62)';
+        c.lineWidth = (0.9 * su) / sc;
+        c.beginPath();
+        c.ellipse(0, -68, 20, 3.6, 0, 0, TAU);
+        c.stroke();
+        c.strokeStyle = 'rgba(210, 224, 226, 0.40)';
+        c.beginPath();
+        c.ellipse(0, 0, 15, 3.0, 0, 0, Math.PI);
+        c.stroke();
+
+        c.restore();
+      }
+
+      // Bottom keycap control band matching the Cable TV style (baked once per resize)
+      function drawBottomControlsHint(c) {
+        c.save();
+
+        // Subtle dark floor gradient strip so keycaps remain crisp over the bar stools
+        const scrim = c.createLinearGradient(0, viewH - 52, 0, viewH);
+        scrim.addColorStop(0, 'rgba(10, 6, 4, 0)');
+        scrim.addColorStop(1, 'rgba(10, 6, 4, 0.72)');
+        c.fillStyle = scrim;
+        c.fillRect(0, viewH - 52, viewW, 52);
+
+        const hintPx = Math.min(16, Math.max(11, Math.floor(viewW / 66)));
+        const keyPx = Math.max(10, hintPx - 2);
+        const keyH = hintPx + 7;
+        const keyGap = 4;
+        const labelGap = 8;
+        const groupGap = Math.max(16, Math.round(hintPx * 1.65));
+        const y = viewH - 20;
+
+        c.textBaseline = 'middle';
+        const layout = CONTROL_GROUPS.map((g) => {
+          c.font = `bold ${keyPx}px ${MONO_FONT}`;
+          const keyBoxes = g.keys.map((k) => ({
+            k,
+            w: Math.max(keyH, Math.ceil(c.measureText(k).width + 12))
+          }));
+          c.font = `${hintPx}px ${MONO_FONT}`;
+          const labelW = c.measureText(g.label).width;
+          const keysW = keyBoxes.reduce((sum, kb) => sum + kb.w, 0) + Math.max(0, keyBoxes.length - 1) * keyGap;
+          return { keyBoxes, label: g.label, labelW, totalW: keysW + labelGap + labelW };
+        });
+
+        const bandW = layout.reduce((sum, item) => sum + item.totalW, 0) + (layout.length - 1) * groupGap;
+        const fitScale = bandW > viewW - 24 ? (viewW - 24) / bandW : 1;
+        c.translate(viewW / 2, y);
+        c.scale(fitScale, fitScale);
+        let x = -bandW / 2;
+
+        for (const item of layout) {
+          for (const kb of item.keyBoxes) {
+            const kx = x;
+            const ky = -keyH / 2;
+
+            // Soft physical keycap shadow & face
+            c.fillStyle = 'rgba(10, 7, 5, 0.65)';
+            roundedRectPath(c, kx, ky + 2, kb.w, keyH, 4.5);
+            c.fill();
+
+            c.fillStyle = 'rgba(54, 43, 35, 0.84)';
+            c.strokeStyle = 'rgba(224, 214, 200, 0.50)';
+            c.lineWidth = 1;
+            roundedRectPath(c, kx, ky, kb.w, keyH, 4.5);
+            c.fill();
+            c.stroke();
+
+            c.strokeStyle = 'rgba(245, 238, 226, 0.22)';
+            c.beginPath();
+            c.moveTo(kx + 4, ky + 1.5);
+            c.lineTo(kx + kb.w - 4, ky + 1.5);
+            c.stroke();
+
+            // Pronounced geometric vector arrow or centered label inside the keycap
+            const acx = kx + kb.w / 2;
+            c.fillStyle = 'rgba(248, 243, 234, 0.98)';
+            if (kb.k in ARROW_DIRS) {
+              const s = Math.max(4.6, keyPx * 0.42);
+              c.save();
+              c.translate(acx, 0);
+              c.rotate(ARROW_DIRS[kb.k]);
+              c.beginPath();
+              c.moveTo(s * 1.15, 0);
+              c.lineTo(s * 0.05, -s * 0.92);
+              c.lineTo(s * 0.05, -s * 0.36);
+              c.lineTo(-s * 1.1, -s * 0.36);
+              c.lineTo(-s * 1.1, s * 0.36);
+              c.lineTo(s * 0.05, s * 0.36);
+              c.lineTo(s * 0.05, s * 0.92);
+              c.closePath();
+              c.fill();
+              c.restore();
+            } else {
+              c.font = `bold ${keyPx}px ${MONO_FONT}`;
+              c.textAlign = 'center';
+              c.fillText(kb.k, acx, 0.5);
+            }
+
+            x += kb.w + keyGap;
+          }
+
+          x += labelGap - keyGap;
+
+          c.fillStyle = 'rgba(230, 222, 208, 0.88)';
+          c.font = `${hintPx}px ${MONO_FONT}`;
+          c.textAlign = 'left';
+          c.fillText(item.label, x, 0.5);
+
+          x += item.labelW + groupGap;
+        }
+
+        c.restore();
+      }
+
+      function ensureForegroundCache() {
+        if (!foregroundDirty) return;
+        foregroundDirty = false;
+
+        foregroundCanvas.width = Math.max(1, Math.round(viewW * dpr));
+        foregroundCanvas.height = Math.max(1, Math.round(viewH * dpr));
+        foregroundCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        foregroundCtx.clearRect(0, 0, viewW, viewH);
+
+        const su = 1 / worldScale;
+        foregroundCtx.save();
+        foregroundCtx.translate(worldOffsetX, worldOffsetY);
+        foregroundCtx.scale(worldScale, worldScale);
+        drawTankFrame(foregroundCtx, su);
+        drawFilterHousing(foregroundCtx, su);
+        drawPintGlass(foregroundCtx, su);
+        foregroundCtx.restore();
+
+        drawBottomControlsHint(foregroundCtx);
+      }
+
+      // ---- Dynamic Rendering: Aquarium Water, Caustics, Filter & Shadows ------
+
+      // Airspace above the waterline (always drawn crisp even when tank water is dirty)
+      function drawTankAirspace(strokeUnit) {
+        const T = CONFIG.tank;
+        const B = TANK_BACK;
+        const clarity = clamp(state.water / 100, 0, 1);
+        const murk = 1 - clarity;
+
+        ctx.fillStyle = `rgb(${Math.round(lerp(24, 34, murk))}, ${Math.round(lerp(56, 62, murk))}, ${Math.round(lerp(64, 42, murk))})`;
+        ctx.fillRect(T.left, T.top, T.right - T.left, T.waterY - T.top + 2);
+
+        const airGrad = ctx.createLinearGradient(0, T.top, 0, T.waterY);
+        airGrad.addColorStop(0, 'rgba(18, 22, 24, 0.72)');
+        airGrad.addColorStop(1, 'rgba(34, 62, 66, 0.36)');
+        ctx.fillStyle = airGrad;
+        ctx.fillRect(T.left, T.top, T.right - T.left, T.waterY - T.top);
+
+        // Upper angled interior side walls & back corner seams above the waterline
+        const leftWallGrad = ctx.createLinearGradient(T.left, 0, B.left, 0);
+        leftWallGrad.addColorStop(0, 'rgba(100, 198, 194, 0.16)');
+        leftWallGrad.addColorStop(1, 'rgba(10, 28, 34, 0.24)');
+        ctx.fillStyle = leftWallGrad;
+        drawPoly(ctx, [[T.left, T.top], [B.left, B.top], [B.left, T.waterY], [T.left, T.waterY]], true, false);
+
+        const rightWallGrad = ctx.createLinearGradient(T.right, 0, B.right, 0);
+        rightWallGrad.addColorStop(0, 'rgba(100, 198, 194, 0.16)');
+        rightWallGrad.addColorStop(1, 'rgba(10, 28, 34, 0.24)');
+        ctx.fillStyle = rightWallGrad;
+        drawPoly(ctx, [[T.right, T.top], [B.right, B.top], [B.right, T.waterY], [T.right, T.waterY]], true, false);
+
+        ctx.strokeStyle = 'rgba(150, 224, 220, 0.16)';
+        ctx.lineWidth = 1.1 * strokeUnit;
+        ctx.beginPath();
+        ctx.moveTo(T.left, T.top); ctx.lineTo(B.left, B.top);
+        ctx.moveTo(T.right, T.top); ctx.lineTo(B.right, B.top);
+        ctx.moveTo(B.left, B.top); ctx.lineTo(B.left, T.waterY);
+        ctx.moveTo(B.right, B.top); ctx.lineTo(B.right, T.waterY);
+        ctx.moveTo(B.left, B.top); ctx.lineTo(B.right, B.top);
+        ctx.stroke();
+
+        // Crisp upper portion of intake pipe + pouring filter waterfall stream above the waterline
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(T.left, T.top, T.right - T.left, T.waterY - T.top + 1);
+        ctx.clip();
+        drawFilterIntakeAndStream(strokeUnit, true);
+        ctx.restore();
+      }
+
+      // Underwater interior volume: water gradient, angled glass walls, slow caustic rays & underside surface
+      function drawTankWaterBack(strokeUnit) {
+        const T = CONFIG.tank;
+        const B = TANK_BACK;
+        const clarity = clamp(state.water / 100, 0, 1);
+        const murk = 1 - clarity;
+        const topY = T.waterY - 12;
+
+        const backGrad = ctx.createLinearGradient(0, T.top, 0, T.bottom);
+        backGrad.addColorStop(0, `rgb(${Math.round(lerp(24, 34, murk))}, ${Math.round(lerp(56, 62, murk))}, ${Math.round(lerp(64, 42, murk))})`);
+        backGrad.addColorStop(0.22, `rgb(${Math.round(lerp(26, 40, murk))}, ${Math.round(lerp(82, 86, murk))}, ${Math.round(lerp(88, 52, murk))})`);
+        backGrad.addColorStop(0.72, `rgb(${Math.round(lerp(14, 28, murk))}, ${Math.round(lerp(48, 56, murk))}, ${Math.round(lerp(56, 32, murk))})`);
+        backGrad.addColorStop(1, `rgb(${Math.round(lerp(10, 20, murk))}, ${Math.round(lerp(30, 36, murk))}, ${Math.round(lerp(36, 22, murk))})`);
+        ctx.fillStyle = backGrad;
+        ctx.fillRect(T.left, topY, T.right - T.left, T.bottom - topY);
+
+        // Angled 3D Left & Right Interior Glass Walls
+        const leftWallGrad = ctx.createLinearGradient(T.left, 0, B.left, 0);
+        leftWallGrad.addColorStop(0, 'rgba(100, 198, 194, 0.16)');
+        leftWallGrad.addColorStop(1, 'rgba(10, 28, 34, 0.24)');
+        ctx.fillStyle = leftWallGrad;
+        drawPoly(ctx, [[T.left, topY], [B.left, topY], [B.left, B.bottom], [T.left, T.bottom]], true, false);
+
+        const rightWallGrad = ctx.createLinearGradient(T.right, 0, B.right, 0);
+        rightWallGrad.addColorStop(0, 'rgba(100, 198, 194, 0.16)');
+        rightWallGrad.addColorStop(1, 'rgba(10, 28, 34, 0.24)');
+        ctx.fillStyle = rightWallGrad;
+        drawPoly(ctx, [[T.right, topY], [B.right, topY], [B.right, B.bottom], [T.right, T.bottom]], true, false);
+
+        // Interior silicone depth seams below the waterline
+        ctx.strokeStyle = 'rgba(150, 224, 220, 0.16)';
+        ctx.lineWidth = 1.1 * strokeUnit;
+        ctx.beginPath();
+        ctx.moveTo(B.left, topY); ctx.lineTo(B.left, B.sandY);
+        ctx.moveTo(B.right, topY); ctx.lineTo(B.right, B.sandY);
+        ctx.stroke();
+
+        // Slow-drifting volumetric caustic light rays streaming down from the fluorescent hood
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(T.left + 4, T.waterY, T.right - T.left - 8, T.sandY - T.waterY + 12);
+        ctx.clip();
+        const t = state.animFrames * 0.0028;
+        for (let i = 0; i < 6; i++) {
+          const baseX = lerp(T.left + 120, T.right - 120, i / 5) + Math.sin(t + i * 1.4) * 18;
+          const topW = 34 + (i % 3) * 14;
+          const botW = topW * 2.1;
+          const slant = (i - 2.5) * 14;
+          const alpha = (0.045 + 0.025 * Math.sin(t * 1.3 + i * 2.1)) * (0.55 + 0.45 * clarity);
+          const rayGrad = ctx.createLinearGradient(baseX, T.waterY, baseX + slant, T.sandY);
+          rayGrad.addColorStop(0, `rgba(176, 248, 240, ${alpha.toFixed(3)})`);
+          rayGrad.addColorStop(0.65, `rgba(110, 212, 206, ${(alpha * 0.45).toFixed(3)})`);
+          rayGrad.addColorStop(1, 'rgba(80, 175, 172, 0)');
+          ctx.fillStyle = rayGrad;
+          drawPoly(ctx, [
+            [baseX - topW / 2, T.waterY],
+            [baseX + topW / 2, T.waterY],
+            [baseX + slant + botW / 2, T.sandY + 10],
+            [baseX + slant - botW / 2, T.sandY + 10]
+          ], true, false);
+        }
+        ctx.restore();
+
+        // Shimmering 3D perspective water surface plane (underside reflection reaching back wall)
+        const surfGrad = ctx.createLinearGradient(0, T.waterY, 0, B.waterY + 10);
+        surfGrad.addColorStop(0, 'rgba(180, 246, 242, 0.30)');
+        surfGrad.addColorStop(0.55, 'rgba(118, 212, 210, 0.16)');
+        surfGrad.addColorStop(1, 'rgba(64, 146, 150, 0.06)');
+        ctx.fillStyle = surfGrad;
+        drawPoly(ctx, [
+          [T.left + 6, T.waterY],
+          [T.right - 6, T.waterY],
+          [B.right, B.waterY + 5],
+          [B.left, B.waterY + 5]
+        ], true, false);
+
+        ctx.strokeStyle = 'rgba(175, 240, 236, 0.24)';
+        ctx.lineWidth = 1.0 * strokeUnit;
+        ctx.beginPath();
+        ctx.moveTo(B.left, B.waterY + 5); ctx.lineTo(B.right, B.waterY + 5);
+        ctx.stroke();
+      }
+
+      // Dynamic floor caustics & barracuda cast shadow layered between cached back and front gravel
+      function drawDynamicFloorLighting() {
+        const T = CONFIG.tank;
+        const B = TANK_BACK;
+
+        // Soft caustic ripple dapples drifting slowly across the receding sand floor
+        const t = state.animFrames * 0.0045;
+        ctx.fillStyle = 'rgba(170, 236, 224, 0.09)';
+        for (let i = 0; i < 9; i++) {
+          const cx = lerp(B.left + 45, B.right - 45, i / 8) + Math.sin(t + i * 1.6) * 14;
+          const cy = lerp(B.sandY + 8, T.sandY - 8, 0.5 + 0.3 * Math.cos(t * 0.8 + i));
+          ctx.beginPath();
+          ctx.ellipse(cx, cy, 34, 4.5, 0, 0, TAU);
+          ctx.fill();
+        }
+
+        // Dynamic cast shadow of the swimming barracuda projected onto the sand bed below
+        const f = state.fish;
+        const heightAboveSand = clamp((T.sandY - f.y) / (T.sandY - T.waterY), 0, 1);
+        const shadowAlpha = lerp(0.40, 0.12, heightAboveSand);
+        const shadowRx = lerp(95, 130, heightAboveSand);
+        const shadowRy = lerp(11, 17, heightAboveSand);
+        const shadowY = lerp(T.sandY - 12, B.sandY + 12, 0.42);
+        ctx.save();
+        const fShad = ctx.createRadialGradient(f.x, shadowY, 8, f.x, shadowY, shadowRx);
+        fShad.addColorStop(0, `rgba(6, 14, 16, ${shadowAlpha.toFixed(3)})`);
+        fShad.addColorStop(1, 'rgba(6, 14, 16, 0)');
+        ctx.fillStyle = fShad;
+        ctx.beginPath();
+        ctx.ellipse(f.x, shadowY, shadowRx, shadowRy, 0, 0, TAU);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function drawFilterIntakeAndStream(strokeUnit, includeStream) {
+        const T = CONFIG.tank;
+        const FLT = CONFIG.filter;
+
+        // Cylindrical shaded intake pipe & slotted strainer basket
+        const pipeGrad = ctx.createLinearGradient(FLT.intakeX - 6, 0, FLT.intakeX + 6, 0);
+        pipeGrad.addColorStop(0, '#1e2528');
+        pipeGrad.addColorStop(0.35, '#59676e');
+        pipeGrad.addColorStop(0.7, '#343f44');
+        pipeGrad.addColorStop(1, '#141a1d');
+        ctx.fillStyle = pipeGrad;
+        ctx.strokeStyle = 'rgba(12, 18, 22, 0.8)';
+        ctx.lineWidth = 1.0 * strokeUnit;
+        ctx.fillRect(FLT.intakeX - 6, T.top + 44, 12, FLT.intakeY - (T.top + 44) - 22);
+        ctx.strokeRect(FLT.intakeX - 6, T.top + 44, 12, FLT.intakeY - (T.top + 44) - 22);
+
+        if (!includeStream) {
+          // 3D cylindrical slotted intake strainer basket (underwater only)
+          const baskGrad = ctx.createLinearGradient(FLT.intakeX - 11, 0, FLT.intakeX + 11, 0);
+          baskGrad.addColorStop(0, '#1b2225');
+          baskGrad.addColorStop(0.32, '#536268');
+          baskGrad.addColorStop(0.72, '#2d373c');
+          baskGrad.addColorStop(1, '#12181a');
+          ctx.fillStyle = baskGrad;
+          roundedRectPath(ctx, FLT.intakeX - 11, FLT.intakeY - 24, 22, 46, 3);
+          ctx.fill();
+          ctx.stroke();
+
+          for (let sy = FLT.intakeY - 17; sy <= FLT.intakeY + 14; sy += 7) {
+            ctx.fillStyle = '#0c1114';
+            ctx.fillRect(FLT.intakeX - 9, sy, 18, 2.4);
+            ctx.fillStyle = 'rgba(145, 175, 182, 0.25)';
+            ctx.fillRect(FLT.intakeX - 9, sy + 2.4, 18, 0.8);
+          }
+          return;
+        }
+
+        // Translucent sparkling water-return waterfall pouring into the surface (airspace only)
+        const shimmer = Math.sin(state.animFrames * 0.11) * 0.9;
+        ctx.save();
+        const streamGrad = ctx.createLinearGradient(T.left + 52, T.top + 36, T.left + 73, T.waterY);
+        streamGrad.addColorStop(0, 'rgba(215, 248, 246, 0.72)');
+        streamGrad.addColorStop(0.6, 'rgba(155, 232, 230, 0.55)');
+        streamGrad.addColorStop(1, 'rgba(220, 250, 248, 0.80)');
+        ctx.strokeStyle = streamGrad;
+        ctx.lineCap = 'round';
+        ctx.lineWidth = 5.5;
+        ctx.beginPath();
+        ctx.moveTo(T.left + 50, T.top + 36);
+        ctx.quadraticCurveTo(T.left + 69 + shimmer, T.top + 36.5, T.left + 73, T.waterY + 1);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(245, 255, 255, 0.78)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(T.left + 51, T.top + 35);
+        ctx.quadraticCurveTo(T.left + 68 + shimmer * 0.7, T.top + 36, T.left + 72, T.waterY);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Fast pre-baked glassy bubble sprite blitting (zero per-bubble gradient creation)
+      function drawRisingBubbles() {
+        for (const b of state.bubbles) {
+          if (b.delay > 0) continue;
+          ctx.drawImage(bubbleSprite, b.x - b.r, b.y - b.r, b.r * 2, b.r * 2);
+        }
+        for (const b of state.burpBubbles) {
+          if (b.delay > 0) continue;
+          const sprite = b.big ? bigBubbleSprite : bubbleSprite;
+          ctx.drawImage(sprite, b.x - b.r, b.y - b.r, b.r * 2, b.r * 2);
+        }
+      }
+
+      // ---- Dynamic Rendering: 3D Metallic Barracuda ---------------------------
+
+      function drawBarracuda(strokeUnit) {
+        const f = state.fish;
+        const sc = CONFIG.fish.scale;
+        const jawDrop = f.jawOpen * 12;
+
+        // Traveling spinal S-wave from shoulders to tail (relaxes completely limp when starved)
+        const waveAmp = 1 - f.bellyRoll;
+        const bend = (lx) => {
+          const t = clamp((62 - lx) / 157, 0, 1);
+          return Math.sin(f.tailPhase - t * 2.9) * (t * t) * (15 + f.turnKick * 8) * waveAmp;
+        };
+        const pt = (x, y) => [x, y + bend(x)];
+
+        // Smooth belly-up roll when starved (avoid collapsing to 0 thickness mid-roll)
+        const rawFlip = Math.cos(f.bellyRoll * Math.PI);
+        const flipY = Math.abs(rawFlip) < 0.14 ? (rawFlip >= 0 ? 0.14 : -0.14) : rawFlip;
+
+        ctx.save();
+        ctx.translate(f.x, f.y);
+        ctx.scale(f.dir * sc, sc * flipY);
+        ctx.rotate(f.pitch);
+
+        // 1. Translucent smoky-silver fins with delicate fin rays (drawn behind torpedo body)
+        const finGrad = ctx.createLinearGradient(0, -32, 0, 32);
+        finGrad.addColorStop(0, 'rgba(66, 98, 108, 0.85)');
+        finGrad.addColorStop(0.5, 'rgba(136, 166, 174, 0.65)');
+        finGrad.addColorStop(1, 'rgba(72, 104, 114, 0.82)');
+        ctx.fillStyle = finGrad;
+        ctx.strokeStyle = 'rgba(24, 42, 48, 0.82)';
+        ctx.lineWidth = (1.15 * strokeUnit) / sc;
+
+        // Forked tail, twin dorsal fins, anal & pelvic fins (all following the spinal wave)
+        drawPoly(ctx, [pt(-66, -4), pt(-95, -24), pt(-82, 0), pt(-95, 24), pt(-66, 5)], true, true);
+        drawPoly(ctx, [pt(-6, -15), pt(-22, -31), pt(-24, -14)], true, true);
+        drawPoly(ctx, [pt(-36, -13), pt(-54, -27), pt(-56, -10)], true, true);
+        drawPoly(ctx, [pt(-36, 13), pt(-53, 27), pt(-55, 10)], true, true);
+        drawPoly(ctx, [pt(4, 15), pt(-10, 27), pt(-14, 15)], true, true);
+
+        // Subtle tail fin-ray lines
+        ctx.strokeStyle = 'rgba(205, 232, 236, 0.32)';
+        ctx.lineWidth = (0.75 * strokeUnit) / sc;
+        ctx.beginPath();
+        for (const ty of TAIL_RAY_Y) {
+          const [sx, sy] = pt(-70, ty * 0.18);
+          const [ex, ey] = pt(-90, ty);
+          ctx.moveTo(sx, sy); ctx.lineTo(ex, ey);
+        }
+        ctx.stroke();
+
+        // Dark shaded mouth interior cavity visible when snapping open
+        if (jawDrop > 0.6) {
+          ctx.fillStyle = '#3d1d24';
+          ctx.beginPath();
+          ctx.moveTo(52, 4);
+          ctx.lineTo(90, -1);
+          ctx.lineTo(92, 1 + jawDrop);
+          ctx.lineTo(54, 11);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // 2. Sleek 3D cylindrical torpedo body (steel-slate dorsal -> chrome-silver flank -> pearl belly)
+        const traceBody = () => {
+          ctx.beginPath();
+          ctx.moveTo(92, -3);
+          ctx.quadraticCurveTo(56, -15, 16, -16 + bend(16));
+          ctx.quadraticCurveTo(-10, -15.5 + bend(-10), -34, -14 + bend(-34));
+          ctx.lineTo(-68, -5 + bend(-68));
+          ctx.lineTo(-68, 5 + bend(-68));
+          ctx.lineTo(-34, 14 + bend(-34));
+          ctx.quadraticCurveTo(-10, 15.5 + bend(-10), 16, 16 + bend(16));
+          ctx.quadraticCurveTo(42, 15, 56, 7);
+          ctx.lineTo(92, -3);
+          ctx.closePath();
+        };
+
+        const bodyGrad = ctx.createLinearGradient(0, -18, 0, 18);
+        bodyGrad.addColorStop(0, '#233b46');
+        bodyGrad.addColorStop(0.24, '#50727e');
+        bodyGrad.addColorStop(0.48, '#d4e4e8');
+        bodyGrad.addColorStop(0.68, '#b4cad0');
+        bodyGrad.addColorStop(0.88, '#8fa6ae');
+        bodyGrad.addColorStop(1, '#58717a');
+        ctx.fillStyle = bodyGrad;
+        ctx.strokeStyle = '#1c3038';
+        ctx.lineWidth = (1.35 * strokeUnit) / sc;
+        traceBody();
+        ctx.fill();
+
+        // Clip metallic flank highlights & vertical predator bars to the body contour
+        ctx.save();
+        traceBody();
+        ctx.clip();
+
+        ctx.strokeStyle = 'rgba(246, 254, 255, 0.58)';
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(78, -5);
+        ctx.quadraticCurveTo(40, -6 + bend(40), 0, -4 + bend(0));
+        ctx.quadraticCurveTo(-34, -3 + bend(-34), -66, -1 + bend(-66));
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(26, 46, 54, 0.56)';
+        ctx.lineWidth = 2.8;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        for (let bx = 26; bx >= -46; bx -= 11) {
+          ctx.moveTo(bx, -16 + bend(bx));
+          ctx.lineTo(bx - 3.5, -1.5 + bend(bx - 3.5));
+        }
+        ctx.stroke();
+
+        ctx.restore();
+        traceBody();
+        ctx.stroke();
+
+        // 3. Protruding lower barracuda underbite jaw (hinges open when biting)
+        const jawGrad = ctx.createLinearGradient(48, 4, 96, 14 + jawDrop);
+        jawGrad.addColorStop(0, '#9bb2ba');
+        jawGrad.addColorStop(0.55, '#c7d9de');
+        jawGrad.addColorStop(1, '#688089');
+        ctx.fillStyle = jawGrad;
+        ctx.strokeStyle = '#1c3038';
+        ctx.lineWidth = (1.25 * strokeUnit) / sc;
+        ctx.beginPath();
+        ctx.moveTo(54, 6);
+        ctx.lineTo(96, 1 + jawDrop);
+        ctx.lineTo(86, 8 + jawDrop);
+        ctx.quadraticCurveTo(68, 14 + jawDrop * 0.6, 48, 13);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Gleaming ivory needle predator teeth along upper & lower jaws
+        ctx.strokeStyle = '#f6f3e8';
+        ctx.lineWidth = (1.15 * strokeUnit) / sc;
+        ctx.beginPath();
+        for (let tx = 64; tx <= 86; tx += 7) {
+          ctx.moveTo(tx, 1); ctx.lineTo(tx + 1.5, 4.8);
+          ctx.moveTo(tx + 2, 4 + jawDrop * 0.7); ctx.lineTo(tx + 3.5, 0.8 + jawDrop * 0.7);
+        }
+        ctx.stroke();
+
+        // 4. Sculpted gill cover & 3D shaded pectoral fin
+        ctx.strokeStyle = 'rgba(26, 46, 54, 0.75)';
+        ctx.lineWidth = (1.25 * strokeUnit) / sc;
+        ctx.beginPath();
+        ctx.arc(38, 1, 13, -0.82, 0.82);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(232, 246, 248, 0.45)';
+        ctx.lineWidth = (0.9 * strokeUnit) / sc;
+        ctx.beginPath();
+        ctx.arc(36.5, 1, 13, -0.75, 0.75);
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(130, 162, 170, 0.72)';
+        ctx.strokeStyle = 'rgba(26, 46, 54, 0.78)';
+        ctx.lineWidth = (1.1 * strokeUnit) / sc;
+        drawPoly(ctx, [[34, 7], [15, 20], [20, 7]], true, true);
+
+        // 5. Glossy 3D predator eye (or classic crossed-out X eye when starved)
+        if (f.starved) {
+          ctx.fillStyle = '#c9d4d6';
+          ctx.strokeStyle = '#182429';
+          ctx.lineWidth = (0.95 * strokeUnit) / sc;
+          ctx.beginPath();
+          ctx.arc(62, -5.5, 4.3, 0, TAU);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.strokeStyle = '#141a1d';
+          ctx.lineWidth = (1.35 * strokeUnit) / sc;
+          ctx.beginPath();
+          ctx.moveTo(59.6, -7.9); ctx.lineTo(64.4, -3.1);
+          ctx.moveTo(64.4, -7.9); ctx.lineTo(59.6, -3.1);
+          ctx.stroke();
+        } else {
+          const eyeGrad = ctx.createRadialGradient(61, -6.3, 0.6, 62, -5.5, 4.4);
+          eyeGrad.addColorStop(0, '#f7e186');
+          eyeGrad.addColorStop(0.7, '#c79332');
+          eyeGrad.addColorStop(1, '#4b3714');
+          ctx.fillStyle = eyeGrad;
+          ctx.strokeStyle = '#182429';
+          ctx.lineWidth = (0.95 * strokeUnit) / sc;
+          ctx.beginPath();
+          ctx.arc(62, -5.5, 4.3, 0, TAU);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.fillStyle = '#0c1012';
+          ctx.beginPath();
+          ctx.arc(62.8, -5.5, 2.0, 0, TAU);
+          ctx.fill();
+
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(61.4, -6.8, 1.0, 0, TAU);
+          ctx.fill();
+        }
+
+        ctx.restore();
+      }
+
+      // ---- Dynamic Rendering: Food Flakes, Shaker, Water Meniscus & Algae Fog -
+
+      function drawFood(strokeUnit, filterInWater = null) {
+        for (const p of state.foods) {
+          if (filterInWater !== null && p.inWater !== filterInWater) continue;
+          if (p.rotting) {
+            ctx.save();
+            ctx.globalAlpha = clamp(p.rotFrames / CONFIG.food.rotFrames, 0, 1);
+            ctx.strokeStyle = TEXT_RED;
+            ctx.lineWidth = 1.45 * strokeUnit;
+            ctx.beginPath();
+            ctx.moveTo(p.x - 4, p.y - 4); ctx.lineTo(p.x + 4, p.y + 4);
+            ctx.moveTo(p.x + 4, p.y - 4); ctx.lineTo(p.x - 4, p.y + 4);
+            ctx.stroke();
+            ctx.restore();
+          } else {
+            const sz = p.size;
+            ctx.save();
+            ctx.translate(p.x, p.y);
+            if (p.inWater && !p.gulping) ctx.rotate(Math.sin(p.swayPhase) * 0.25);
+
+            const fg = ctx.createLinearGradient(-sz, -sz, sz, sz);
+            fg.addColorStop(0, '#f7d58b');
+            fg.addColorStop(0.55, '#d58c34');
+            fg.addColorStop(1, '#854b14');
+            ctx.fillStyle = fg;
+            ctx.strokeStyle = 'rgba(54, 28, 8, 0.65)';
+            ctx.lineWidth = 0.85 * strokeUnit;
+            ctx.beginPath();
+            ctx.moveTo(0, -sz * 0.85);
+            ctx.lineTo(sz * 1.15, 0);
+            ctx.lineTo(0, sz * 0.85);
+            ctx.lineTo(-sz * 1.15, 0);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+
+      function drawShaker(strokeUnit) {
+        const sh = state.shaker;
+        const sc = CONFIG.shaker.scale;
+
+        ctx.save();
+        ctx.translate(sh.x, CONFIG.shaker.y + sh.tilt * 7);
+        ctx.rotate(CONFIG.shaker.baseAngle + sh.tilt * 0.28);
+        ctx.scale(sc, sc);
+
+        // Soft drop shadow behind canister
+        ctx.fillStyle = 'rgba(8, 5, 3, 0.36)';
+        roundedRectPath(ctx, -23, -32, 52, 72, 6);
+        ctx.fill();
+
+        // Cylindrical 3D vintage orange-gold plastic fish-food canister
+        const tubGrad = ctx.createLinearGradient(-26, 0, 26, 0);
+        tubGrad.addColorStop(0, '#784414');
+        tubGrad.addColorStop(0.28, '#dc8d32');
+        tubGrad.addColorStop(0.52, '#f0ae50');
+        tubGrad.addColorStop(0.82, '#b0641d');
+        tubGrad.addColorStop(1, '#59300c');
+        ctx.fillStyle = tubGrad;
+        ctx.strokeStyle = '#331c09';
+        ctx.lineWidth = (1.35 * strokeUnit) / sc;
+        ctx.beginPath();
+        ctx.moveTo(-26, -35);
+        ctx.ellipse(0, -35, 26, 5.5, 0, Math.PI, 0);
+        ctx.lineTo(26, 24);
+        ctx.lineTo(-26, 24);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#c97e2a';
+        ctx.beginPath();
+        ctx.ellipse(0, -35, 25.5, 5.2, 0, 0, TAU);
+        ctx.fill();
+        ctx.stroke();
+
+        // Wrapped cream vintage "FISH FOOD" label curving around the cylinder
+        const lblGrad = ctx.createLinearGradient(-22, 0, 22, 0);
+        lblGrad.addColorStop(0, '#a89c80');
+        lblGrad.addColorStop(0.35, '#efe7d2');
+        lblGrad.addColorStop(0.7, '#dfd5bc');
+        lblGrad.addColorStop(1, '#8c8168');
+        ctx.fillStyle = lblGrad;
+        ctx.fillRect(-21, -27, 42, 43);
+        ctx.strokeStyle = '#6b3e18';
+        ctx.lineWidth = (1.0 * strokeUnit) / sc;
+        ctx.strokeRect(-21, -27, 42, 43);
+
+        ctx.fillStyle = '#2d1a0c';
+        ctx.font = `bold 13px ${MONO_FONT}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('FISH', 0, -12);
+        ctx.fillText('FOOD', 0, 3);
+
+        // 3D ribbed cream/off-white shaker cap
+        const capGrad = ctx.createLinearGradient(-30, 0, 30, 0);
+        capGrad.addColorStop(0, '#857d6e');
+        capGrad.addColorStop(0.32, '#e8e2d5');
+        capGrad.addColorStop(0.65, '#cbc3b2');
+        capGrad.addColorStop(1, '#665f52');
+        ctx.fillStyle = capGrad;
+        ctx.strokeStyle = '#2c2720';
+        ctx.lineWidth = (1.3 * strokeUnit) / sc;
+        roundedRectPath(ctx, -30, 23, 60, 15, 3);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.lineWidth = (1.0 * strokeUnit) / sc;
+        for (let cx = -22; cx <= 22; cx += 11) {
+          ctx.strokeStyle = 'rgba(42, 36, 28, 0.55)';
+          ctx.beginPath();
+          ctx.moveTo(cx, 24); ctx.lineTo(cx, 37);
+          ctx.stroke();
+          ctx.strokeStyle = 'rgba(255, 252, 244, 0.45)';
+          ctx.beginPath();
+          ctx.moveTo(cx + 1.2, 24); ctx.lineTo(cx + 1.2, 37);
+          ctx.stroke();
+        }
+
+        ctx.restore();
+      }
+
+      // Dynamic water meniscus line with precomputed per-ripple terms outside the horizontal scan loop
+      function drawWaterSurface(strokeUnit) {
+        const T = CONFIG.tank;
+        const activeRipples = state.ripples.map((r) => ({
+          x: r.x,
+          front: r.age * r.speed,
+          ampDecay: r.amp * Math.exp(-r.age * 0.022)
+        }));
+
+        ctx.save();
+        ctx.beginPath();
+        for (let x = T.left; x <= T.right; x += 6) {
+          let wave = 0;
+          for (const r of activeRipples) {
+            const d = Math.abs(x - r.x);
+            const delta = d - r.front;
+            if (Math.abs(delta) > 135) continue;
+            const env = Math.exp(-(delta * delta) / 1936);
+            wave += Math.sin(delta * 0.13) * r.ampDecay * env * Math.exp(-d * 0.0055);
+          }
+          const edgeFade = Math.min(1, Math.min(x - T.left, T.right - x) / 65);
+          const y = T.waterY + clamp(wave, -3.5, 3.5) * edgeFade;
+          if (x === T.left) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = 'rgba(135, 230, 228, 0.35)';
+        ctx.lineWidth = 4.2 * strokeUnit;
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(218, 252, 250, 0.86)';
+        ctx.lineWidth = 1.45 * strokeUnit;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Cloudy algae-silt fog veil layered over dirty tank water using pre-baked puff sprite
+      function drawMurkOverlay(murk) {
+        const T = CONFIG.tank;
+        const w = T.right - T.left;
+        const h = T.bottom - T.waterY - 8;
+        const haze = Math.pow(murk, 1.15);
+
+        // 1. Uniform murky greenish-brown water fog gradient (heavier toward the gravel & bottle)
+        const fogGrad = ctx.createLinearGradient(0, T.waterY, 0, T.bottom - 8);
+        fogGrad.addColorStop(0, `rgba(54, 72, 36, ${(haze * 0.42).toFixed(3)})`);
+        fogGrad.addColorStop(0.55, `rgba(42, 58, 28, ${(haze * 0.58).toFixed(3)})`);
+        fogGrad.addColorStop(1, `rgba(28, 40, 20, ${(haze * 0.72).toFixed(3)})`);
+        ctx.fillStyle = fogGrad;
+        ctx.fillRect(T.left, T.waterY, w, h);
+
+        // 2. Slow-drifting cloudy algae puffs (single pre-rendered sprite, zero per-frame radial gradients)
+        const t = state.animFrames * 0.0035;
+        ctx.save();
+        for (let i = 0; i < 7; i++) {
+          const cx = T.left + ((i + 0.5) / 7) * w + Math.sin(t + i * 1.9) * 52;
+          const cy = T.waterY + 45 + ((i * 67) % Math.max(1, h - 80)) + Math.cos(t * 0.8 + i * 1.3) * 26;
+          const rx = 125 + (i % 3) * 42;
+          const ry = 64 + (i % 2) * 26;
+          ctx.globalAlpha = haze * (0.20 + 0.07 * Math.sin(t * 1.2 + i));
+          ctx.drawImage(murkPuffSprite, cx - rx, cy - ry, rx * 2, ry * 2);
+        }
+        ctx.restore();
+
+        // 3. Suspended murky silt specks drifting lazily in fouled water
+        const speckCount = Math.floor(haze * 34);
+        ctx.fillStyle = `rgba(148, 162, 108, ${(haze * 0.36).toFixed(3)})`;
+        for (let i = 0; i < speckCount; i++) {
+          const sx = T.left + 14 + ((i * 97.3 + state.animFrames * (0.08 + (i % 4) * 0.03)) % (w - 28));
+          const sy = T.waterY + 14 + ((i * 53.7 + Math.sin(t * 2 + i) * 14) % (h - 24));
+          const sr = 1.2 + (i % 3) * 0.85;
+          ctx.beginPath();
+          ctx.arc(sx, sy, sr, 0, TAU);
+          ctx.fill();
+        }
+      }
+
+      // ---- Rendering: Side HUD Flanking the Tank & Centered Overlay Banners ---
+
+      function formatTime(frames) {
+        const total = Math.floor(frames / CONFIG.framesPerSecond);
+        return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+      }
+
+      function drawSideStat(label, value, cx, y, color) {
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = 'rgba(8, 5, 3, 0.90)';
+
+        ctx.font = `bold 18px ${MONO_FONT}`;
+        ctx.lineWidth = 4.5;
+        ctx.fillStyle = color === TEXT_RED ? TEXT_RED : 'rgba(232, 224, 210, 0.86)';
+        ctx.strokeText(label, cx, y);
+        ctx.fillText(label, cx, y);
+
+        ctx.font = `bold 32px ${MONO_FONT}`;
+        ctx.lineWidth = 6.5;
+        ctx.fillStyle = color;
+        ctx.strokeText(value, cx, y + 30);
+        ctx.fillText(value, cx, y + 30);
+        ctx.restore();
+      }
+
+      function drawSideHud() {
+        const leftX = CONFIG.tank.left / 2;                          // centered next to left tank wall (95)
+        const rightX = (CONFIG.tank.right + CONFIG.world.width) / 2; // centered next to right tank wall (1105)
+        const y1 = 252, y2 = 334, y3 = 416;
+
+        // Left side of tank: Score, Time, Fed (+ Muted indicator)
+        drawSideStat('SCORE', String(state.score).padStart(5, '0'), leftX, y1, TEXT_WHITE);
+        drawSideStat('TIME', formatTime(state.frames), leftX, y2, TEXT_WHITE);
+        drawSideStat('FED', String(state.fed), leftX, y3, TEXT_WHITE);
+
+        if (audio.isMuted()) {
+          ctx.save();
+          ctx.font = `bold 15px ${MONO_FONT}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.lineJoin = 'round';
+          ctx.strokeStyle = 'rgba(8, 5, 3, 0.90)';
+          ctx.lineWidth = 4;
+          ctx.fillStyle = TEXT_WHITE;
+          ctx.strokeText('[MUTED]', leftX, y3 + 66);
+          ctx.fillText('[MUTED]', leftX, y3 + 66);
+          ctx.restore();
+        }
+
+        // Right side of tank (above the pint glass): Hunger, Water Quality, Streak
+        // Driven by sim clock so blinking freezes cleanly when paused
+        const blink = Math.floor(state.animFrames / 18) % 2 === 0;
+        const hungerColor = state.hunger === 0 || (state.hunger <= CONFIG.meters.hungerWarning && blink) ? TEXT_RED : TEXT_WHITE;
+        const waterColor = state.water === 0 || (state.water <= CONFIG.meters.waterWarning && blink) ? TEXT_RED : TEXT_WHITE;
+
+        drawSideStat('HUNGER', `${Math.ceil(state.hunger)}%`, rightX, y1, hungerColor);
+        drawSideStat('WATER', `${Math.ceil(state.water)}%`, rightX, y2, waterColor);
+        drawSideStat('STREAK', String(state.streak), rightX, y3, TEXT_WHITE);
+      }
+
+      function drawBanner(lines, cx, cy, insetX) {
+        const maxTextW = Math.max(200, viewW - insetX * 2);
+        const maxBottom = Math.max(120, viewH - cy - 56);
+        let s = 1;
+
+        for (const line of lines) {
+          ctx.font = `${line.size}px ${MONO_FONT}`;
+          const w = ctx.measureText(line.text).width;
+          if (w > maxTextW) s = Math.min(s, maxTextW / w);
+          if (line.offsetY > 0 && line.offsetY + line.size * 0.3 > maxBottom) {
+            s = Math.min(s, maxBottom / (line.offsetY + line.size * 0.3));
+          }
+        }
+
+        ctx.strokeStyle = 'rgba(8, 5, 3, 0.92)';
+        ctx.lineJoin = 'round';
+        ctx.miterLimit = 2;
+        ctx.textAlign = 'center';
+
+        for (const line of lines) {
+          const px = line.size * s;
+          const y = cy + line.offsetY * s;
+          ctx.font = `${px}px ${MONO_FONT}`;
+          ctx.lineWidth = Math.max(6, px * 0.25);
+          ctx.fillStyle = line.color;
+          ctx.strokeText(line.text, cx, y);
+          ctx.fillText(line.text, cx, y);
+        }
+      }
+
+      function drawOverlayBanners() {
+        if (state.mode === 'playing') return;
+        ctx.save();
+        const insetX = 74;
+        const cx = viewW / 2;
+        const cy = viewH * 0.45;
+
+        if (state.mode === 'title') {
+          drawBanner([
+            { text: 'FEED THE FISH', size: 60, offsetY: -36, color: TEXT_WHITE },
+            { text: "PRESS 'S' TO BEGIN", size: 30, offsetY: 36, color: TEXT_WHITE }
+          ], cx, cy, insetX);
+        } else if (state.mode === 'paused') {
+          drawBanner([
+            { text: 'GAME PAUSED', size: 34, offsetY: -10, color: TEXT_WHITE },
+            { text: "PRESS 'P' TO RESUME", size: 18, offsetY: 26, color: TEXT_WHITE }
+          ], cx, cy, insetX);
+        } else if (state.mode === 'gameOver') {
+          drawBanner([
+            { text: state.gameOverTitle, size: 48, offsetY: -20, color: TEXT_RED },
+            { text: state.gameOverReason, size: 28, offsetY: 36, color: TEXT_RED },
+            { text: `FINAL SCORE ${state.score} (${state.fed} FED)`, size: 28, offsetY: 88, color: TEXT_WHITE },
+            { text: "PRESS 'S' TO PLAY AGAIN", size: 28, offsetY: 156, color: TEXT_WHITE }
+          ], cx, cy, insetX);
+        }
+        ctx.restore();
+      }
+
+      // ---- Main Scene Composition ---------------------------------------------
+
+      function drawUnderwaterContents(strokeUnit) {
+        const T = CONFIG.tank;
+        const gw = T.right - T.left;
+        drawTankWaterBack(strokeUnit);
+        ctx.drawImage(gravelBackCanvas, T.left, GRAVEL_TOP, gw, GRAVEL_H);
+        drawDynamicFloorLighting();
+        ctx.drawImage(gravelFrontCanvas, T.left, GRAVEL_TOP, gw, GRAVEL_H);
+        drawFilterIntakeAndStream(strokeUnit, false);
+        drawFood(strokeUnit, true);
+        drawBarracuda(strokeUnit);
+        drawRisingBubbles();
+      }
+
+      function render() {
+        ensureBackdropCache();
+        ensureGravelCaches();
+        ensureForegroundCache();
+
+        ctx = mainCtx;
+        ctx.drawImage(backdropCanvas, 0, 0, viewW, viewH);
+
+        const strokeUnit = 1 / worldScale;
+        const T = CONFIG.tank;
+        const tankW = T.right - T.left;
+        const waterBufTop = T.waterY - 12;
+        const waterBufH = T.bottom - waterBufTop;
+        const murk = clamp((98 - state.water) / 98, 0, 1);
+
+        ctx.save();
+        ctx.translate(worldOffsetX, worldOffsetY);
+        ctx.scale(worldScale, worldScale);
+
+        // Airspace & pouring filter stream stay crisp even when tank water gets murky
+        drawTankAirspace(strokeUnit);
+
+        if (murk > 0.01) {
+          // Render underwater scene into compact water buffer, then blur-composite in one GPU pass
+          tankCtx.clearRect(T.left, waterBufTop, tankW, waterBufH);
+          withCtx(tankCtx, () => drawUnderwaterContents(strokeUnit));
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(T.left, T.waterY, tankW, T.bottom - T.waterY);
+          ctx.clip();
+          applyBlur(ctx, murk * 2.2);
+          ctx.drawImage(tankCanvas, T.left, waterBufTop, tankW, waterBufH);
+          if (SUPPORTS_CTX_FILTER) ctx.filter = 'none';
+          drawMurkOverlay(murk);
+          ctx.restore();
+        } else {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(T.left, T.waterY, tankW, T.bottom - T.waterY);
+          ctx.clip();
+          drawUnderwaterContents(strokeUnit);
+          ctx.restore();
+        }
+
+        // Air-borne falling flakes drop cleanly behind the top tank trim
+        drawFood(strokeUnit, false);
+        drawWaterSurface(strokeUnit);
+        ctx.restore();
+
+        // Static foreground layer: tank frame, glass glare, filter housing, pint glass & keycap control band
+        ctx.drawImage(foregroundCanvas, 0, 0, viewW, viewH);
+
+        // Dynamic shaker & 2x side HUD panels flanking the tank
+        ctx.save();
+        ctx.translate(worldOffsetX, worldOffsetY);
+        ctx.scale(worldScale, worldScale);
+        drawShaker(strokeUnit);
+        drawSideHud();
+        ctx.restore();
+
+        drawOverlayBanners();
+        needsRender = false;
+      }
+
+      // ---- Keyboard, Pointer & Focus Handling ---------------------------------
+
+      const isGameKey = (e) => !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing &&
+        (e.key.length === 1 || BLOCKED_NAV_KEYS.has(e.key));
+      const normalizeKey = (key) => (key.length === 1 ? key.toLowerCase() : key);
+
+      let cursorHideTimer = null;
+      function hideCursor() {
+        clearTimeout(cursorHideTimer);
+        canvas.classList.remove('show-cursor');
+      }
+
+      function focusCanvas() {
+        try { canvas.focus({ preventScroll: true }); }
+        catch (_) { try { canvas.focus(); } catch (_) { } }
+      }
+
+      canvas.addEventListener('pointerdown', () => {
+        focusCanvas();
+        audio.unlock();
+      });
+
+      window.addEventListener('mousemove', () => {
+        canvas.classList.add('show-cursor');
+        clearTimeout(cursorHideTimer);
+        cursorHideTimer = setTimeout(hideCursor, 1500);
+      });
+
+      let isQuitting = false;
+      let quitVeil = null;
+      let quitTimer = 0;
+
+      function resetQuitState() {
+        clearTimeout(quitTimer);
+        quitTimer = 0;
+        isQuitting = false;
+        if (quitVeil) {
+          quitVeil.remove();
+          quitVeil = null;
+        }
+      }
+
+      function quitToBasement() {
+        if (isQuitting) return;
+        isQuitting = true;
+        try { sessionStorage.setItem('gwdc_returning', '1'); } catch (_) { }
+        quitVeil = document.createElement('div');
+        quitVeil.style.cssText = 'position:fixed;inset:0;background:#000;opacity:0;pointer-events:all;z-index:99999;transition:opacity 0.42s ease-in-out;';
+        document.body.appendChild(quitVeil);
+        requestAnimationFrame(() => requestAnimationFrame(() => { if (quitVeil) quitVeil.style.opacity = '1'; }));
+        quitTimer = setTimeout(() => {
+          document.documentElement.style.background = '#000';
+          document.body.style.background = '#000';
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage({ type: 'gwdc:quit' }, '*');
+          } else {
+            window.location.href = '../index.html';
+          }
+        }, 460);
+      }
+
+      window.addEventListener('pageshow', resetQuitState);
+
+      // Prevent browser Quick Find / Find As You Type from intercepting game keys
+      window.addEventListener('keypress', (e) => {
+        if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+        e.preventDefault();
+        e.stopPropagation();
+      }, { capture: true });
+
+      window.addEventListener('keydown', (e) => {
+        if (isGameKey(e)) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        if (e.repeat) return;
+        hideCursor();
+
+        const key = normalizeKey(e.key);
+        heldKeys.add(key);
+
+        if (key === CONFIG.keys.quit) {
+          quitToBasement();
+        } else if (key === CONFIG.keys.start || key === 'Enter') {
+          if (state.mode === 'title') {
+            state.mode = 'playing';
+            needsRender = true;
+          } else if (state.mode === 'gameOver') {
+            startNewGame();
+          }
+        } else if (key === CONFIG.keys.pause) {
+          togglePause();
+        } else if (key === CONFIG.keys.mute) {
+          audio.toggleMute();
+          needsRender = true;
+        } else if (key === ' ' || key === 'ArrowDown') {
+          dropFood();
+        }
+      }, { capture: true });
+
+      window.addEventListener('keyup', (e) => heldKeys.delete(normalizeKey(e.key)));
+      window.addEventListener('blur', () => heldKeys.clear());
+
+      // ---- Fixed-Timestep Main Loop -------------------------------------------
+
+      let lastTimestamp = 0;
+      let accumulator = 0;
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          heldKeys.clear();
+        } else {
+          lastTimestamp = 0;
+          accumulator = 0;
+        }
+      });
+
+      function tick(now) {
+        if (state.mode === 'paused') {
+          lastTimestamp = now;
+          accumulator = 0;
+          if (needsRender) render();
+          requestAnimationFrame(tick);
+          return;
+        }
+
+        if (lastTimestamp) {
+          accumulator += Math.min(now - lastTimestamp, 100);
+          while (accumulator >= FRAME_MS) {
+            stepSimulation();
+            accumulator -= FRAME_MS;
+          }
+        }
+        lastTimestamp = now;
+        render();
+        requestAnimationFrame(tick);
+      }
+
+      // ---- Boot ---------------------------------------------------------------
+
+      state = createInitialState();
+      focusCanvas();
+      render();
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+
+</html>

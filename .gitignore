@@ -1,7 +1,2 @@
 .DS_Store
 
-# Individual game repositories (each tracked in its own git repo)
-asteriods/
-lunar lander/
-feed the fish/
-cable tv/

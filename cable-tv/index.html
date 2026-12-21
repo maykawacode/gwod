@@ -1,0 +1,2130 @@
+<!DOCTYPE html>
+<html lang="en" style="background:#000;color-scheme:dark">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Cable TV</title>
+  <style>
+    @view-transition { navigation: auto; }
+    ::view-transition { background: #000; }
+    ::view-transition-old(root),
+    ::view-transition-new(root) { animation-duration: 0.01s; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #18100c;
+      font-family: "Courier New", ui-monospace, monospace;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    #scene {
+      display: block;
+      position: fixed;
+      inset: 0;
+      outline: none;
+      touch-action: none;
+    }
+
+    /* YouTube player container positioned directly inside the CRT screen cutout.
+       pointer-events: none ensures clicking the TV never traps keyboard focus inside the cross-origin iframe. */
+    #crt-viewport {
+      position: fixed;
+      overflow: hidden;
+      background: #000;
+      pointer-events: none;
+      display: none;
+    }
+
+    #crt-viewport iframe {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 154%;
+      height: 118%;
+      transform: translate(-50%, -50%);
+      border: 0;
+      display: block;
+      pointer-events: none;
+    }
+
+    /* Widescreen movies letterboxed cleanly inside the 4:3 CRT */
+    #crt-viewport.letterbox iframe {
+      width: 102%;
+      height: 100%;
+    }
+
+    /* Subtle CRT scanline sheen + static/OSD canvas layered over the video */
+    #crt-overlay {
+      position: fixed;
+      pointer-events: none;
+      overflow: hidden;
+    }
+  </style>
+</head>
+
+<body>
+<canvas id="scene" tabindex="0"></canvas>
+<div id="crt-viewport"></div>
+<canvas id="crt-overlay"></canvas>
+
+<script>
+// Cable TV — interactive retro basement TV & 21-channel rotary cable box.
+// Zero dependencies: native Canvas 2D art + synthesized Web Audio + persistent YouTube IFrame API player.
+
+(() => {
+  'use strict';
+
+  // ---- Channel Lineup (1–21) ----------------------------------------------
+  // Paste any YouTube video ID or URL into `video` (supports &t= / &start= timestamps).
+  // Add `fit: 'letterbox'` for widescreen films so they letterbox cleanly inside the 4:3 CRT.
+
+  const CHANNELS = [
+    { ch: 1,  name: 'THE YOUNG ONES',      video: 'https://youtu.be/Hzf1_6ROslI' },
+    { ch: 2,  name: 'MARRIED W/ CHILDREN', video: 'https://youtu.be/9Ok20qMhSx0' },
+    { ch: 3,  name: 'THE SIMPSONS',        video: 'https://youtu.be/ZZ1JhP3yWLE' },
+    { ch: 4,  name: 'THE WARRIORS',        video: 'https://youtu.be/Nsgtl6MF8RU', fit: 'letterbox' },
+    { ch: 5,  name: 'CREEPSHOW',           video: 'https://youtu.be/owdnnaNs2RI', fit: 'letterbox' },
+    { ch: 6,  name: '21 JUMP STREET',      video: 'https://www.youtube.com/embed/_2V1Hz2D2nY' },
+    { ch: 7,  name: 'ARSENIO HALL',        video: 'https://youtu.be/t3n4ToVNyXQ' },
+    { ch: 8,  name: 'WEIRD SCIENCE',       video: 'https://youtu.be/oukISIP9JIA' },
+    { ch: 9,  name: 'IN LIVING COLOR',     video: 'https://www.youtube.com/watch?v=sWHX7QF8ETE' },
+    { ch: 10, name: 'MONTY PYTHON',        video: 'https://www.youtube.com/watch?v=iV2ViNJFZC8' },
+    { ch: 11, name: 'FERRIS BUELLER',      video: 'https://youtu.be/C5JgIq8OQmA' },
+    { ch: 12, name: 'BOB ROSS',            video: 'https://www.youtube.com/watch?v=oh5p5f5_-7A' },
+    { ch: 13, name: 'DEVO',                video: 'https://www.youtube.com/watch?v=j_QLzthSkfM' },
+    { ch: 14, name: 'MADNESS',             video: 'https://youtu.be/KwIe_sjKeAY' },
+    { ch: 15, name: 'TALKING HEADS',       video: 'https://www.youtube.com/watch?v=5IsSpAOD6K8' },
+    { ch: 16, name: 'FAST TIMES',          video: 'https://youtu.be/JuewrIz9_oc' },
+    { ch: 17, name: 'COME ON EILEEN',      video: 'https://youtu.be/6BODDyZRF6A' },
+    { ch: 18, name: 'THE BANGLES',         video: 'https://youtu.be/Cv6tuzHUuuk' },
+    { ch: 19, name: 'A-HA',                video: 'https://www.youtube.com/watch?v=djV11Xbc914' },
+    { ch: 20, name: 'CHANNEL 20',          video: 'https://youtu.be/2KYlx5FJOHM' },
+    { ch: 21, name: 'APOLLO 1992',         video: 'https://youtu.be/ynJ7qjpJBLI' }
+  ];
+
+  // ---- Layout, Timing & Scene Data (Virtual 1200x800 World) ---------------
+
+  const WORLD = { w: 1200, h: 800 };
+  const TAU = Math.PI * 2;
+  const MONO_FONT = '"Courier New", ui-monospace, monospace';
+  const PENCIL_FONT = '"Marker Felt", "Comic Sans MS", "Courier New", ui-monospace, monospace';
+  const WHITE = '#ffffff';
+  const IS_HTTP = window.location.protocol === 'http:' || window.location.protocol === 'https:';
+  const MAX_DPR = 2;
+
+  // Frame-rate independent durations (seconds) — runs identically on 60Hz, 120Hz, and 144Hz screens
+  const TIMING = {
+    staticSwitch: 0.36,
+    staticPowerOn: 0.42,
+    staticPostPlay: 0.22,
+    osdChannel: 2.6,
+    osdVolume: 1.8,
+    powerCollapseRate: 4.8,
+    vcrBlinkPeriod: 0.96,
+    bufferNudgeAt: 1.25,
+    bufferMaxWait: 4.0,
+    digitCommitMs: 450
+  };
+
+  // Interactive regions in world coordinates (large 4:3 CRT on lower shelf, VCR + tapes + cable box on upper shelf)
+  const CRT = { x: 250, y: 276, w: 576, h: 432, r: 26 };
+  const VCR = { x: 96, y: 100, w: 456, h: 78, topShelfY: 184, tvShelfY: 754 };
+  const CABLE_BOX = { x: 830, y: 66, w: 262, h: 118 };
+  const CABLE_DIAL = { x: 1012, y: 125, r: 22 };
+  const CABLE_PREV = { x: 856, y: 144, w: 31, h: 19 };
+  const CABLE_NEXT = { x: 893, y: 144, w: 31, h: 19 };
+  const CABLE_START_ANGLE = Math.PI * 0.64;
+  const CABLE_SWEEP = Math.PI * 1.72;
+  const VHF_DIAL = { x: 903, y: 326, r: 19 };   // fixed on Channel 3
+  const UHF_DIAL = { x: 903, y: 406, r: 15 };
+  const VOL_KNOB = { x: 879, y: 470, r: 13 };
+  const PWR_BTN = { x: 929, y: 470, r: 10 };
+
+  const PALETTE = {
+    wallTop: '#261a13',
+    wallBot: '#18100b',
+    cabinetWood: '#33241a',
+    cabinetStroke: '#594435',
+    nookDeep: '#140e0a',
+    nookBack: '#1c140f',
+    tapeGrays: ['#575754', '#4d4d4a', '#61615e', '#535350', '#5c5c59'],
+    tapeStroke: '#30302e',
+    tapeLabel: '#c6c2b6',
+    tapeLabelStroke: '#8d897f',
+    pencilText: 'rgba(62, 61, 58, 0.80)',
+    vcrBody: '#343538',
+    vcrLower: '#292a2d',
+    vcrBay: '#404246',
+    vcrWell: '#1a1b1d',
+    vcrStroke: '#595c61',
+    vcrClock: '#5c6660',
+    cableCreamTop: '#ded7c5',
+    cableCreamBot: '#cbc3af',
+    cableFace: '#d5cdb9',
+    cableStroke: '#736b5c',
+    cableInk: '#3a352e',
+    cableDisplay: '#181613',
+    cableDigit: '#fffdf5',
+    tvCabinet: '#271e18',
+    tvCabinetStroke: '#786454',
+    tvFace: '#171618',
+    tvTrim: '#9e978d',
+    tvBezel: '#0f0f11',
+    tvRim: '#ddd8ce',
+    tvText: '#ebe6dc',
+    tvAccent: '#c4beb2'
+  };
+
+  // Static VHS tape stacks (hoisted once instead of allocated per frame)
+  const VCR_TOP_TAPES = [
+    { x: 318, y: 73, w: 228, h: 27, label: 'THE TERMINATOR', tilt: -0.018, fontPx: 13 },
+    { x: 325, y: 46, w: 228, h: 27, label: 'ROBOCOP (87)',   tilt: 0.018,  fontPx: 13 }
+  ];
+
+  const BETWEEN_TAPES = [
+    { x: 576, y: 156, w: 232, h: 28, label: 'GREMLINS (84)', tilt: -0.018, fontPx: 13 },
+    { x: 583, y: 128, w: 232, h: 28, label: 'DIE HARD (88)', tilt: 0.016,  fontPx: 13 },
+    { x: 572, y: 100, w: 232, h: 28, label: 'THE GOONIES',   tilt: -0.014, fontPx: 13 },
+    { x: 580, y: 72,  w: 232, h: 28, label: 'MTV 120 MIN',   tilt: 0.02,   fontPx: 13 }
+  ];
+
+  const UPRIGHT_TAPES = [
+    { x: 74,   w: 29, h: 228, angle: -0.012, label: 'INDIANA JONES' },
+    { x: 105,  w: 29, h: 228, angle: -0.024, label: 'SATURDAY AM' },
+    { x: 137,  w: 29, h: 228, angle: -0.04,  label: 'BACK TO FUTURE' },
+    { x: 170,  w: 29, h: 228, angle: -0.06,  label: 'ALIENS (1986)' },
+    { x: 1007, w: 29, h: 228, angle: -0.10,  label: 'STAR WARS (77)' },
+    { x: 1046, w: 29, h: 228, angle: -0.145, label: 'GHOSTBUSTERS' }
+  ];
+
+  const VCR_TRANSPORT_KEYS = ['rew', 'play', 'ff', 'pause', 'stop', 'rec'];
+  const VHF_NUMS = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 2];
+
+  const CONTROL_GROUPS = [
+    { keys: ['←', '→'], label: '(click dial) channel' },
+    { keys: ['↑', '↓'], label: 'volume' },
+    { keys: ['P'],      label: 'power' },
+    { keys: ['M'],      label: 'mute' },
+    { keys: ['Q'],      label: 'quit' }
+  ];
+
+  const ARROW_DIRS = { '←': Math.PI, '→': 0, '↑': -Math.PI / 2, '↓': Math.PI / 2 };
+
+  const SEG_MAP = {
+    0: 'abcdef',
+    1: 'bc',
+    2: 'abged',
+    3: 'abgcd',
+    4: 'fgbc',
+    5: 'afgcd',
+    6: 'afgcde',
+    7: 'abc',
+    8: 'abcdefg',
+    9: 'abcdfg'
+  };
+
+  const BLOCKED_NAV_KEYS = new Set([
+    'ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown',
+    ' ', 'Backspace', 'Tab', 'PageUp', 'PageDown', 'Home', 'End'
+  ]);
+
+  // ---- Synthesized Web Audio (Mechanical Clicks & Analog Static) ----------
+
+  function createAudio() {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    let ctx = null;
+    let master = null;
+    let staticBuffer = null;
+    let muted = false;
+
+    function ensureContext() {
+      if (!ctx && AudioCtx) {
+        try {
+          ctx = new AudioCtx();
+          master = ctx.createGain();
+          master.gain.value = muted ? 0 : 1;
+          master.connect(ctx.destination);
+        } catch (_) {
+          return null;
+        }
+      }
+      if (ctx && ctx.state === 'suspended') {
+        try {
+          const p = ctx.resume();
+          if (p && typeof p.catch === 'function') p.catch(() => { });
+        } catch (_) { }
+      }
+      return ctx;
+    }
+
+    function buildStaticBuffer(ac) {
+      const len = Math.floor(ac.sampleRate * 0.6);
+      const buf = ac.createBuffer(1, len, ac.sampleRate);
+      const data = buf.getChannelData(0);
+      let lp = 0;
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1;
+        lp += 0.35 * (w - lp);
+        data[i] = lp * 0.5;
+      }
+      return buf;
+    }
+
+    // Chunky rotary mechanical relay click from the 1–21 cable box dial
+    function playDialClick() {
+      const ac = ensureContext();
+      if (!ac) return;
+      const now = ac.currentTime;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(160, now);
+      osc.frequency.exponentialRampToValueAtTime(55, now + 0.032);
+      gain.gain.setValueAtTime(0.24, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.038);
+      osc.connect(gain);
+      gain.connect(master);
+      osc.start(now);
+      osc.stop(now + 0.045);
+      osc.onended = () => { osc.disconnect(); gain.disconnect(); };
+    }
+
+    // Brief analog snow burst while switching channels
+    function playStaticBurst(vol = 0.5) {
+      const ac = ensureContext();
+      if (!ac || vol <= 0) return;
+      if (!staticBuffer) staticBuffer = buildStaticBuffer(ac);
+      const src = ac.createBufferSource();
+      src.buffer = staticBuffer;
+      const gain = ac.createGain();
+      const now = ac.currentTime;
+      gain.gain.setValueAtTime(0.18 * vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      src.connect(gain);
+      gain.connect(master);
+      src.start(now);
+      src.stop(now + 0.25);
+      src.onended = () => { src.disconnect(); gain.disconnect(); };
+    }
+
+    // Heavy mechanical TV power switch clunk
+    function playPowerSwitch(turningOn) {
+      const ac = ensureContext();
+      if (!ac) return;
+      const now = ac.currentTime;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(turningOn ? 110 : 180, now);
+      osc.frequency.exponentialRampToValueAtTime(turningOn ? 240 : 48, now + 0.07);
+      gain.gain.setValueAtTime(0.26, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+      osc.connect(gain);
+      gain.connect(master);
+      osc.start(now);
+      osc.stop(now + 0.09);
+      osc.onended = () => { osc.disconnect(); gain.disconnect(); };
+    }
+
+    return {
+      dialClick: playDialClick,
+      staticBurst: playStaticBurst,
+      powerSwitch: playPowerSwitch,
+      isMuted: () => muted,
+      toggleMute() {
+        muted = !muted;
+        if (master && ctx) master.gain.setValueAtTime(muted ? 0 : 1, ctx.currentTime);
+      }
+    };
+  }
+
+  // ---- YouTube URL Helpers ------------------------------------------------
+
+  function extractYouTubeId(input) {
+    if (!input) return '';
+    const trimmed = input.trim();
+    if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
+    const match = trimmed.match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([a-zA-Z0-9_-]{11})/);
+    return match ? match[1] : '';
+  }
+
+  function extractStartSeconds(input) {
+    if (!input) return 0;
+    const match = input.match(/[?&](?:t|start)=([0-9hms]+)/i);
+    if (!match) return 0;
+    const raw = match[1].toLowerCase();
+    if (/^\d+s?$/.test(raw)) return parseInt(raw, 10);
+    const h = Number((raw.match(/(\d+)h/) || [])[1] || 0);
+    const m = Number((raw.match(/(\d+)m/) || [])[1] || 0);
+    const s = Number((raw.match(/(\d+)s/) || [])[1] || 0);
+    return h * 3600 + m * 60 + s;
+  }
+
+  // ---- DOM, State & Viewport Transform ------------------------------------
+
+  const sceneCanvas = document.getElementById('scene');
+  const sctx = sceneCanvas.getContext('2d');
+  const crtViewport = document.getElementById('crt-viewport');
+  const crtOverlay = document.getElementById('crt-overlay');
+  const octx = crtOverlay.getContext('2d');
+  const audio = createAudio();
+
+  // Cached offscreen layers:
+  // 1. roomCanvas: static blurred basement paneling, wall cutouts, VCR chassis & VHS tapes (rebuilt only on resize)
+  // 2. cableCanvas: compact cable box housing & 1–21 fluted knob (rebuilt only on resize or channel change)
+  // 3. scanlinePattern: 1x4 repeating pattern so CRT scanlines render in a single fillRect call
+  const roomCanvas = document.createElement('canvas');
+  const rctx = roomCanvas.getContext('2d');
+  const cableCanvas = document.createElement('canvas');
+  const cctx = cableCanvas.getContext('2d');
+  const SUPPORTS_CTX_FILTER = typeof rctx.filter === 'string';
+
+  const scanlinePattern = (() => {
+    const p = document.createElement('canvas');
+    p.width = 1;
+    p.height = 4;
+    const pctx = p.getContext('2d');
+    pctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
+    pctx.fillRect(0, 0, 1, 1.2);
+    return octx.createPattern(p, 'repeat');
+  })();
+
+  const state = {
+    channel: 1,               // 1..21 on the cable box
+    power: true,              // TV power on/off
+    volume: 7,                // 0..10 on TV volume knob
+    staticTime: TIMING.staticSwitch,
+    osdTime: TIMING.osdChannel,
+    powerAnim: 0,             // CRT collapse flash (0..1)
+    elapsed: 0,               // total elapsed seconds for steady clock blink
+    vcrClockOn: true,         // tracks current blink visibility to dirty scene only on transitions
+    digitBuffer: '',          // allows typing "14" on keyboard to jump to channel 14
+    digitTimer: null,
+    activeVideoId: '',
+    iframe: null,
+    userInteracted: false,
+    videoBuffering: true,
+    videoError: false,
+    bufferTime: 0,
+    bufferNudged: false,
+    sceneDirty: true,
+    roomDirty: true,
+    cableDirty: true,
+    overlayDirty: true
+  };
+
+  let viewW = window.innerWidth;
+  let viewH = window.innerHeight;
+  let dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+  let worldScale = 1;
+  let worldOffsetX = 0;
+  let worldOffsetY = 0;
+  let resizeRaf = 0;
+
+  function worldToScreen(wx, wy) {
+    return {
+      x: worldOffsetX + wx * worldScale,
+      y: worldOffsetY + wy * worldScale
+    };
+  }
+
+  function screenToWorld(sx, sy) {
+    return {
+      x: (sx - worldOffsetX) / worldScale,
+      y: (sy - worldOffsetY) / worldScale
+    };
+  }
+
+  function syncCrtDom() {
+    const tl = worldToScreen(CRT.x, CRT.y);
+    const w = CRT.w * worldScale;
+    const h = CRT.h * worldScale;
+    const radius = Math.round(CRT.r * worldScale) + 'px';
+
+    for (const el of [crtViewport, crtOverlay]) {
+      el.style.left = tl.x + 'px';
+      el.style.top = tl.y + 'px';
+      el.style.width = w + 'px';
+      el.style.height = h + 'px';
+      el.style.borderRadius = radius;
+    }
+
+    crtOverlay.width = Math.max(1, Math.round(w * dpr));
+    crtOverlay.height = Math.max(1, Math.round(h * dpr));
+    octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function resize() {
+    viewW = window.innerWidth;
+    viewH = window.innerHeight;
+    dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+    worldScale = Math.min(viewW / WORLD.w, viewH / WORLD.h);
+    worldOffsetX = (viewW - WORLD.w * worldScale) / 2;
+    worldOffsetY = (viewH - WORLD.h * worldScale) / 2;
+
+    sceneCanvas.width = Math.max(1, Math.round(viewW * dpr));
+    sceneCanvas.height = Math.max(1, Math.round(viewH * dpr));
+    sceneCanvas.style.width = viewW + 'px';
+    sceneCanvas.style.height = viewH + 'px';
+    sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    syncCrtDom();
+    state.roomDirty = true;
+    state.cableDirty = true;
+    state.sceneDirty = true;
+    state.overlayDirty = true;
+    drawScene();
+    drawCrtOverlay();
+  }
+
+  // Coalesce rapid window resize events to one rebuild per animation frame
+  window.addEventListener('resize', () => {
+    if (resizeRaf) return;
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0;
+      resize();
+    });
+  });
+
+  // ---- Channel, Volume & Power Actions (Persistent YouTube Player) --------
+
+  let ytApiReady = Boolean(window.YT && window.YT.Player);
+  let ytPlayer = null;
+  let ytPlayerReady = false;
+  let pendingVideo = null;
+
+  function focusScene() {
+    try { window.focus(); } catch (_) { }
+    try { sceneCanvas.focus({ preventScroll: true }); }
+    catch (_) { try { sceneCanvas.focus(); } catch (_) { } }
+  }
+
+  function suppressCaptions(player) {
+    const p = player || ytPlayer;
+    if (!p) return;
+    try { if (typeof p.setOption === 'function') p.setOption('captions', 'track', {}); } catch (_) { }
+    try { if (typeof p.unloadModule === 'function') p.unloadModule('captions'); } catch (_) { }
+    try { if (typeof p.unloadModule === 'function') p.unloadModule('cc'); } catch (_) { }
+  }
+
+  function syncYouTubeVolume() {
+    if (!ytPlayer || !ytPlayerReady) return;
+    try {
+      if (!state.userInteracted || audio.isMuted() || state.volume === 0) {
+        ytPlayer.mute();
+      } else {
+        ytPlayer.unMute();
+        ytPlayer.setVolume(state.volume * 10);
+      }
+    } catch (_) { }
+  }
+
+  function playOnExistingPlayer(videoId, startSeconds) {
+    crtViewport.style.display = 'block';
+    if (ytPlayer && ytPlayerReady) {
+      try {
+        ytPlayer.loadVideoById({ videoId, startSeconds: startSeconds || 0 });
+        syncYouTubeVolume();
+        suppressCaptions(ytPlayer);
+        ytPlayer.playVideo();
+      } catch (_) { }
+    } else {
+      pendingVideo = { videoId, startSeconds };
+    }
+    focusScene();
+  }
+
+  function createYouTubePlayer(videoId, startSeconds) {
+    if (ytPlayer || !window.YT || !window.YT.Player) return;
+    pendingVideo = null;
+    crtViewport.innerHTML = '<div id="yt-player"></div>';
+    crtViewport.style.display = 'block';
+
+    const startMuted = !state.userInteracted || audio.isMuted() || state.volume === 0;
+    const playerVars = {
+      autoplay: 1,
+      controls: 0,
+      disablekb: 1,
+      cc_load_policy: 0,
+      iv_load_policy: 3,
+      playsinline: 1,
+      rel: 0,
+      modestbranding: 1,
+      enablejsapi: 1,
+      origin: window.location.origin,
+      mute: startMuted ? 1 : 0
+    };
+    if (startSeconds > 0) playerVars.start = startSeconds;
+
+    ytPlayer = new window.YT.Player('yt-player', {
+      videoId,
+      playerVars,
+      events: {
+        onReady(ev) {
+          ytPlayerReady = true;
+          const ifr = ev.target.getIframe && ev.target.getIframe();
+          if (ifr) {
+            ifr.referrerPolicy = 'strict-origin-when-cross-origin';
+            ifr.setAttribute('tabindex', '-1');
+            ifr.style.pointerEvents = 'none';
+            state.iframe = ifr;
+          }
+          suppressCaptions(ev.target);
+          focusScene();
+          if (pendingVideo) {
+            const next = pendingVideo;
+            pendingVideo = null;
+            playOnExistingPlayer(next.videoId, next.startSeconds);
+          } else if (state.power && state.activeVideoId) {
+            syncYouTubeVolume();
+            try { ev.target.playVideo(); } catch (_) { }
+          } else {
+            try { ev.target.stopVideo(); } catch (_) { }
+          }
+        },
+        onApiChange(ev) {
+          suppressCaptions(ev.target);
+        },
+        onStateChange(ev) {
+          if (ev.data === window.YT.PlayerState.PLAYING) {
+            suppressCaptions(ev.target);
+            // Release tuning static shortly after video starts playing (hides center play button & load flash)
+            if (state.videoBuffering) {
+              state.videoBuffering = false;
+              state.staticTime = Math.max(state.staticTime, TIMING.staticPostPlay);
+              state.overlayDirty = true;
+            }
+          } else if (ev.data === window.YT.PlayerState.ENDED && state.power && state.activeVideoId) {
+            // Loop the broadcast clip seamlessly when it finishes
+            try { ev.target.playVideo(); } catch (_) { }
+          }
+        },
+        onError() {
+          // Gracefully fall back to our vector "NO SIGNAL" card instead of raw YouTube error chrome
+          state.videoBuffering = false;
+          state.videoError = true;
+          crtViewport.style.display = 'none';
+          state.overlayDirty = true;
+        }
+      }
+    });
+  }
+
+  if (IS_HTTP && !ytApiReady) {
+    const prevReady = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      if (typeof prevReady === 'function') prevReady();
+      ytApiReady = true;
+      if (state.power && state.activeVideoId && !ytPlayer) {
+        const entry = CHANNELS[state.channel - 1];
+        createYouTubePlayer(state.activeVideoId, extractStartSeconds(entry.video));
+      }
+    };
+    const apiScript = document.createElement('script');
+    apiScript.src = 'https://www.youtube.com/iframe_api';
+    apiScript.async = true;
+    document.head.appendChild(apiScript);
+  }
+
+  function unlockSound() {
+    if (state.userInteracted) return;
+    state.userInteracted = true;
+    state.overlayDirty = true;
+    syncYouTubeVolume();
+    suppressCaptions(ytPlayer);
+    if (ytPlayer && ytPlayerReady && state.power && state.activeVideoId) {
+      try { ytPlayer.playVideo(); } catch (_) { }
+    }
+  }
+
+  function clearDigitBuffer() {
+    state.digitBuffer = '';
+    if (state.digitTimer) {
+      clearTimeout(state.digitTimer);
+      state.digitTimer = null;
+    }
+  }
+
+  function loadChannelVideo() {
+    const entry = CHANNELS[state.channel - 1];
+    const videoId = (state.power && IS_HTTP) ? extractYouTubeId(entry.video) : '';
+    const startSec = extractStartSeconds(entry.video);
+    crtViewport.classList.toggle('letterbox', entry.fit === 'letterbox');
+    if (videoId === state.activeVideoId && !state.videoError) return;
+
+    state.activeVideoId = videoId;
+    state.videoError = false;
+    state.overlayDirty = true;
+
+    if (!videoId) {
+      pendingVideo = null;
+      state.videoBuffering = false;
+      state.bufferTime = 0;
+      state.bufferNudged = false;
+      crtViewport.style.display = 'none';
+      if (ytPlayer && ytPlayerReady) {
+        try { ytPlayer.stopVideo(); } catch (_) { }
+      }
+      return;
+    }
+
+    // Hold analog static until YouTube reports PLAYING so the center play button never flashes
+    state.videoBuffering = true;
+    state.bufferTime = 0;
+    state.bufferNudged = false;
+
+    if (ytPlayer) {
+      playOnExistingPlayer(videoId, startSec);
+      return;
+    }
+
+    if (ytApiReady) {
+      createYouTubePlayer(videoId, startSec);
+    } else {
+      pendingVideo = { videoId, startSeconds: startSec };
+    }
+  }
+
+  function setChannel(nextCh) {
+    clearDigitBuffer();
+    const wrapped = ((nextCh - 1) % 21 + 21) % 21 + 1;
+    state.channel = wrapped;
+    state.staticTime = TIMING.staticSwitch;
+    state.osdTime = TIMING.osdChannel;
+    state.cableDirty = true;
+    state.sceneDirty = true;
+    state.overlayDirty = true;
+    audio.dialClick();
+    if (state.power) {
+      audio.staticBurst(state.volume / 10);
+      loadChannelVideo();
+    }
+  }
+
+  function changeVolume(delta) {
+    state.volume = Math.max(0, Math.min(10, state.volume + delta));
+    state.osdTime = TIMING.osdVolume;
+    state.sceneDirty = true;
+    state.overlayDirty = true;
+    audio.dialClick();
+    syncYouTubeVolume();
+  }
+
+  function togglePower() {
+    state.power = !state.power;
+    state.powerAnim = state.power ? 0 : 1;
+    state.staticTime = state.power ? TIMING.staticPowerOn : 0;
+    state.osdTime = state.power ? TIMING.osdChannel : 0;
+    state.sceneDirty = true;
+    state.overlayDirty = true;
+    audio.powerSwitch(state.power);
+    loadChannelVideo();
+  }
+
+  function toggleMute() {
+    audio.toggleMute();
+    state.osdTime = TIMING.osdVolume;
+    state.sceneDirty = true;
+    state.overlayDirty = true;
+    syncYouTubeVolume();
+  }
+
+  // ---- Vector Drawing Helpers ---------------------------------------------
+
+  function fillStrokeRect(c, x, y, w, h) {
+    c.fillRect(x, y, w, h);
+    c.strokeRect(x, y, w, h);
+  }
+
+  function roundedRectPath(c, x, y, w, h, r) {
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.lineTo(x + w - r, y);
+    c.quadraticCurveTo(x + w, y, x + w, y + r);
+    c.lineTo(x + w, y + h - r);
+    c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    c.lineTo(x + r, y + h);
+    c.quadraticCurveTo(x, y + h, x, y + h - r);
+    c.lineTo(x, y + r);
+    c.quadraticCurveTo(x, y, x + r, y);
+    c.closePath();
+  }
+
+  function applyBlur(c, worldPx) {
+    if (!SUPPORTS_CTX_FILTER) return;
+    c.filter = `blur(${(worldPx * worldScale).toFixed(2)}px)`;
+  }
+
+  function drawSmudge(c, x, y, rx, ry, rot, alpha) {
+    c.save();
+    c.translate(x, y);
+    c.rotate(rot);
+    c.scale(1, ry / rx);
+    const g = c.createRadialGradient(0, 0, rx * 0.1, 0, 0, rx);
+    g.addColorStop(0, `rgba(76, 66, 52, ${alpha})`);
+    g.addColorStop(0.55, `rgba(88, 78, 62, ${alpha * 0.45})`);
+    g.addColorStop(1, 'rgba(88, 78, 62, 0)');
+    c.fillStyle = g;
+    c.beginPath();
+    c.arc(0, 0, rx, 0, TAU);
+    c.fill();
+    c.restore();
+  }
+
+  // ---- Drawing: Dark Brownish Wood-Paneled Basement Wall & Built-in Nooks ----
+
+  function drawBasementShelf(c, su) {
+    // Full-wall muted dark brown paneling wash extending across the entire viewport
+    const wallLeft = -Math.ceil(worldOffsetX / worldScale) - 80;
+    const wallRight = WORLD.w + Math.ceil(worldOffsetX / worldScale) + 80;
+    const wallTop = -Math.ceil(worldOffsetY / worldScale) - 40;
+    const wallBot = WORLD.h + Math.ceil(worldOffsetY / worldScale) + 40;
+
+    const wallGrad = c.createLinearGradient(0, wallTop, 0, wallBot);
+    wallGrad.addColorStop(0, PALETTE.wallTop);
+    wallGrad.addColorStop(1, PALETTE.wallBot);
+    c.fillStyle = wallGrad;
+    c.fillRect(wallLeft, wallTop, wallRight - wallLeft, wallBot - wallTop);
+
+    // Soft vertical wood-paneling planks & shadow grooves across the basement wall
+    const plankW = 54;
+    const firstPlank = Math.floor(wallLeft / plankW) * plankW;
+    for (let px = firstPlank, idx = 0; px < wallRight; px += plankW, idx++) {
+      c.fillStyle = idx % 2 === 0 ? 'rgba(66, 45, 31, 0.14)' : 'rgba(14, 9, 6, 0.16)';
+      c.fillRect(px, wallTop, plankW, wallBot - wallTop);
+      c.strokeStyle = 'rgba(12, 8, 5, 0.65)';
+      c.lineWidth = 1.6 * su;
+      c.beginPath();
+      c.moveTo(px, wallTop); c.lineTo(px, wallBot);
+      c.stroke();
+      c.strokeStyle = 'rgba(105, 75, 52, 0.14)';
+      c.lineWidth = 1.0 * su;
+      c.beginPath();
+      c.moveTo(px + 2, wallTop); c.lineTo(px + 2, wallBot);
+      c.stroke();
+    }
+
+    // Upper recessed wall opening (paneling meets the cutout directly)
+    c.fillStyle = PALETTE.nookDeep;
+    c.strokeStyle = PALETTE.cabinetStroke;
+    c.lineWidth = 1.6 * su;
+    fillStrokeRect(c, 62, 36, 1076, 148);
+
+    // Recessed back-panel wood planks inside upper nook
+    c.fillStyle = PALETTE.nookBack;
+    c.fillRect(82, 52, 1036, 132);
+    c.strokeStyle = 'rgba(12, 8, 6, 0.45)';
+    c.lineWidth = 1.0 * su;
+    c.beginPath();
+    for (let x = 136; x < 1100; x += 64) {
+      c.moveTo(x, 52); c.lineTo(x, 184);
+    }
+    c.stroke();
+
+    // Flush built-in wooden shelf edge between upper & lower wall openings
+    c.fillStyle = PALETTE.cabinetWood;
+    c.strokeStyle = PALETTE.cabinetStroke;
+    c.lineWidth = 1.2 * su;
+    fillStrokeRect(c, 62, 184, 1076, 16);
+    c.strokeStyle = 'rgba(130, 98, 74, 0.25)';
+    c.beginPath();
+    c.moveTo(62, 192); c.lineTo(1138, 192);
+    c.stroke();
+
+    // Lower recessed wall opening for the TV & VHS tapes (paneling meets the opening directly)
+    c.fillStyle = PALETTE.nookDeep;
+    c.strokeStyle = PALETTE.cabinetStroke;
+    c.lineWidth = 1.6 * su;
+    fillStrokeRect(c, 62, 200, 1076, 554);
+
+    // Back wall of lower TV cubby with faint paneling seams
+    c.fillStyle = PALETTE.nookBack;
+    c.fillRect(88, 222, 1024, 532);
+    c.strokeStyle = 'rgba(12, 8, 6, 0.42)';
+    c.lineWidth = 1.0 * su;
+    c.beginPath();
+    for (let x = 148; x < 1100; x += 64) {
+      c.moveTo(x, 222); c.lineTo(x, 754);
+    }
+    c.stroke();
+
+    // Subtle interior recess depth corner seams
+    c.strokeStyle = 'rgba(98, 74, 56, 0.36)';
+    c.lineWidth = 0.9 * su;
+    c.beginPath();
+    c.moveTo(62, 36); c.lineTo(82, 52);
+    c.moveTo(1138, 36); c.lineTo(1118, 52);
+    c.moveTo(82, 52); c.lineTo(1118, 52);
+    c.moveTo(82, 52); c.lineTo(82, 184);
+    c.moveTo(1118, 52); c.lineTo(1118, 184);
+    c.moveTo(62, 200); c.lineTo(88, 222);
+    c.moveTo(1138, 200); c.lineTo(1112, 222);
+    c.moveTo(88, 222); c.lineTo(1112, 222);
+    c.moveTo(88, 222); c.lineTo(88, 754);
+    c.moveTo(1112, 222); c.lineTo(1112, 754);
+    c.stroke();
+  }
+
+  // ---- Drawing: Dark-Gray VCR w/ Chrome Trim & Neutral-Gray VHS Tapes -----
+
+  function drawPencilLabel(c, text, fontPx) {
+    c.font = `italic ${fontPx}px ${PENCIL_FONT}`;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    // Subtle double-stroke graphite wash so text looks hand-written in pencil
+    c.fillStyle = 'rgba(72, 70, 66, 0.30)';
+    c.fillText(text, 0.5, 0.9);
+    c.fillStyle = PALETTE.pencilText;
+    c.fillText(text, 0, 0.4);
+  }
+
+  function drawFlatTape(c, tp, su, shadeIdx) {
+    c.fillStyle = PALETTE.tapeGrays[shadeIdx % PALETTE.tapeGrays.length];
+    c.strokeStyle = PALETTE.tapeStroke;
+    c.lineWidth = 1.4 * su;
+    fillStrokeRect(c, tp.x, tp.y, tp.w, tp.h);
+    // Faint top-edge light catch on matte gray cassette shell
+    c.strokeStyle = 'rgba(210, 210, 205, 0.16)';
+    c.lineWidth = 0.8 * su;
+    c.beginPath();
+    c.moveTo(tp.x + 1, tp.y + 1); c.lineTo(tp.x + tp.w - 1, tp.y + 1);
+    c.stroke();
+    // Spine ridges on left/right ends
+    const ridge = Math.round(tp.w * 0.085);
+    c.strokeStyle = 'rgba(32, 32, 30, 0.55)';
+    c.lineWidth = 0.9 * su;
+    c.beginPath();
+    c.moveTo(tp.x + ridge, tp.y); c.lineTo(tp.x + ridge, tp.y + tp.h);
+    c.moveTo(tp.x + tp.w - ridge, tp.y); c.lineTo(tp.x + tp.w - ridge, tp.y + tp.h);
+    c.stroke();
+    // Slightly crooked off-white adhesive spine label + pencil handwriting
+    const lw = Math.round(tp.w * 0.74);
+    const lh = Math.round(tp.h * 0.66);
+    c.save();
+    c.translate(tp.x + tp.w / 2, tp.y + tp.h / 2);
+    c.rotate(tp.tilt);
+    c.fillStyle = PALETTE.tapeLabel;
+    c.strokeStyle = PALETTE.tapeLabelStroke;
+    c.lineWidth = 0.8 * su;
+    fillStrokeRect(c, -lw / 2, -lh / 2, lw, lh);
+    drawPencilLabel(c, tp.label, tp.fontPx || 12);
+    c.restore();
+  }
+
+  function drawVcrAndTapes(c, su) {
+    const { x: vx, y: vy, w: vw, h: vh, topShelfY, tvShelfY } = VCR;
+
+    // Rubber feet under the VCR chassis
+    c.fillStyle = '#1b1c1e';
+    c.strokeStyle = '#3d3f43';
+    c.lineWidth = 1.2 * su;
+    fillStrokeRect(c, vx + 18, topShelfY - 6, 26, 6);
+    fillStrokeRect(c, vx + vw - 44, topShelfY - 6, 26, 6);
+
+    // Upper & lower dark-gray VCR chassis halves
+    c.fillStyle = PALETTE.vcrBody;
+    c.strokeStyle = PALETTE.vcrStroke;
+    c.lineWidth = 1.8 * su;
+    fillStrokeRect(c, vx, vy, vw, vh);
+    c.fillStyle = PALETTE.vcrLower;
+    c.fillRect(vx + 1, vy + 38, vw - 2, vh - 39);
+
+    // Raised mechanical top-loading cassette bay in slightly lighter dark gray
+    c.fillStyle = PALETTE.vcrBay;
+    c.strokeStyle = PALETTE.vcrStroke;
+    c.lineWidth = 1.5 * su;
+    c.beginPath();
+    c.moveTo(vx + 16, vy);
+    c.lineTo(vx + 24, vy - 20);
+    c.lineTo(vx + 206, vy - 20);
+    c.lineTo(vx + 214, vy);
+    c.closePath();
+    c.fill();
+    c.stroke();
+
+    // Subtle chrome accent strip along top lip of cassette bay
+    const chromeBay = c.createLinearGradient(vx + 24, 0, vx + 206, 0);
+    chromeBay.addColorStop(0, '#787c82');
+    chromeBay.addColorStop(0.35, '#c2c7cc');
+    chromeBay.addColorStop(0.7, '#878b91');
+    chromeBay.addColorStop(1, '#aeb3b8');
+    c.fillStyle = chromeBay;
+    c.fillRect(vx + 25, vy - 19.5, 180, 2.2);
+
+    // Top cassette viewing window & static tape reels
+    c.fillStyle = PALETTE.vcrWell;
+    c.strokeStyle = '#6c7076';
+    c.lineWidth = 1.0 * su;
+    fillStrokeRect(c, vx + 38, vy - 15, 154, 11);
+    c.strokeStyle = '#8b8f96';
+    for (const rx of [vx + 86, vx + 144]) {
+      c.beginPath();
+      c.arc(rx, vy - 9.5, 4, 0, TAU);
+      c.moveTo(rx - 3, vy - 9.5);
+      c.lineTo(rx + 3, vy - 9.5);
+      c.stroke();
+    }
+
+    // Brushed chrome faceplate divider trim across the VCR front
+    const chromeBar = c.createLinearGradient(vx, 0, vx + vw, 0);
+    chromeBar.addColorStop(0, '#6e7278');
+    chromeBar.addColorStop(0.22, '#bec3c8');
+    chromeBar.addColorStop(0.5, '#868b91');
+    chromeBar.addColorStop(0.78, '#c7ccd1');
+    chromeBar.addColorStop(1, '#6f7379');
+    c.fillStyle = chromeBar;
+    c.fillRect(vx + 1, vy + 36.5, vw - 2, 3);
+
+    // Left front panel: VHS badge (chrome border), power indicator & EJECT button
+    c.fillStyle = '#222427';
+    c.strokeStyle = '#aeb3b8';
+    c.lineWidth = 1.1 * su;
+    fillStrokeRect(c, vx + 18, vy + 9, 46, 19);
+    c.fillStyle = '#cfd3d7';
+    c.font = `bold 12px ${MONO_FONT}`;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText('VHS', vx + 41, vy + 18.5);
+
+    c.fillStyle = '#9aa8a0';
+    c.fillRect(vx + 76, vy + 15.5, 6, 6);
+    c.fillStyle = '#3e4044';
+    c.strokeStyle = '#6c7076';
+    fillStrokeRect(c, vx + 96, vy + 9, 62, 19);
+    c.fillStyle = '#c8ccd0';
+    c.font = `10px ${MONO_FONT}`;
+    c.fillText('EJECT', vx + 127, vy + 18.5);
+
+    // Tracking & counter well on lower-left front
+    c.fillStyle = PALETTE.vcrWell;
+    c.strokeStyle = '#585b60';
+    fillStrokeRect(c, vx + 18, vy + 47, 86, 21);
+    c.fillStyle = '#b4b8bc';
+    c.font = `11px ${MONO_FONT}`;
+    c.fillText('0000', vx + 61, vy + 57.5);
+
+    // Small rotary tracking knob with chrome outer ring
+    c.fillStyle = '#3d3f44';
+    c.strokeStyle = '#adb2b8';
+    c.lineWidth = 1.2 * su;
+    c.beginPath();
+    c.arc(vx + 132, vy + 57.5, 8.5, 0, TAU);
+    c.fill();
+    c.stroke();
+    c.strokeStyle = '#d4d8dc';
+    c.beginPath();
+    c.moveTo(vx + 132, vy + 57.5);
+    c.lineTo(vx + 137.5, vy + 52);
+    c.stroke();
+
+    // Clock well frame (blinking "12:00" drawn separately so static roomCache never rebuilds)
+    c.fillStyle = PALETTE.vcrWell;
+    c.strokeStyle = '#686c72';
+    c.lineWidth = 1.1 * su;
+    fillStrokeRect(c, vx + 264, vy + 7, 108, 25);
+
+    // Vintage channel preset strip with subtle chrome caps
+    for (let i = 0; i < 4; i++) {
+      c.fillStyle = '#3c3e42';
+      c.strokeStyle = '#7c8086';
+      fillStrokeRect(c, vx + 386 + i * 13, vy + 11, 9, 16);
+    }
+
+    // Chunky piano-key transport buttons (dark gray with chrome top glint & vector icons)
+    VCR_TRANSPORT_KEYS.forEach((kind, i) => {
+      const kx = vx + 264 + i * 30;
+      const ky = vy + 47;
+      const kw = 26, kh = 22;
+      const cx = kx + kw / 2;
+      const cy = ky + kh / 2;
+      c.fillStyle = '#434549';
+      c.strokeStyle = '#7a7e84';
+      c.lineWidth = 1.1 * su;
+      fillStrokeRect(c, kx, ky, kw, kh);
+      c.fillStyle = 'rgba(214, 220, 226, 0.32)';
+      c.fillRect(kx + 1, ky + 1, kw - 2, 2);
+
+      c.fillStyle = '#cfd3d8';
+      if (kind === 'rew') {
+        c.beginPath();
+        c.moveTo(cx - 7, cy); c.lineTo(cx - 0.5, cy - 4.5); c.lineTo(cx - 0.5, cy + 4.5); c.closePath();
+        c.moveTo(cx, cy);     c.lineTo(cx + 6.5, cy - 4.5); c.lineTo(cx + 6.5, cy + 4.5); c.closePath();
+        c.fill();
+      } else if (kind === 'play') {
+        c.beginPath();
+        c.moveTo(cx - 4, cy - 4.8); c.lineTo(cx + 5.5, cy); c.lineTo(cx - 4, cy + 4.8); c.closePath();
+        c.fill();
+      } else if (kind === 'ff') {
+        c.beginPath();
+        c.moveTo(cx - 6.5, cy - 4.5); c.lineTo(cx, cy);     c.lineTo(cx - 6.5, cy + 4.5); c.closePath();
+        c.moveTo(cx + 0.5, cy - 4.5); c.lineTo(cx + 7, cy); c.lineTo(cx + 0.5, cy + 4.5); c.closePath();
+        c.fill();
+      } else if (kind === 'pause') {
+        c.fillRect(cx - 4.2, cy - 4.5, 2.8, 9);
+        c.fillRect(cx + 1.4, cy - 4.5, 2.8, 9);
+      } else if (kind === 'stop') {
+        c.fillRect(cx - 4, cy - 4, 8, 8);
+      } else if (kind === 'rec') {
+        c.beginPath();
+        c.arc(cx, cy, 4, 0, TAU);
+        c.fill();
+      }
+    });
+
+    // Neutral-gray VHS tape stacks on top of the VCR, between VCR & cable box, and flanking the TV
+    VCR_TOP_TAPES.forEach((tp, i) => drawFlatTape(c, tp, su, i));
+    BETWEEN_TAPES.forEach((tp, i) => drawFlatTape(c, tp, su, i + 2));
+
+    UPRIGHT_TAPES.forEach((ut, idx) => {
+      c.save();
+      c.translate(ut.x + ut.w / 2, tvShelfY);
+      c.rotate(ut.angle);
+      c.fillStyle = PALETTE.tapeGrays[(idx + 1) % PALETTE.tapeGrays.length];
+      c.strokeStyle = PALETTE.tapeStroke;
+      c.lineWidth = 1.4 * su;
+      fillStrokeRect(c, -ut.w / 2, -ut.h, ut.w, ut.h);
+      c.fillStyle = PALETTE.tapeLabel;
+      c.strokeStyle = PALETTE.tapeLabelStroke;
+      c.lineWidth = 0.8 * su;
+      fillStrokeRect(c, -ut.w / 2 + 4.5, -ut.h + 18, ut.w - 9, ut.h - 36);
+      c.save();
+      c.translate(0, -ut.h / 2);
+      c.rotate(-Math.PI / 2);
+      drawPencilLabel(c, ut.label, 13.5);
+      c.restore();
+      c.restore();
+    });
+  }
+
+  // Draws the calm, dim slowly-blinking "12:00" inside the VCR clock well without rebuilding roomCanvas
+  function drawVcrClock(c) {
+    if (!state.vcrClockOn) return;
+    c.save();
+    applyBlur(c, 0.9);
+    c.fillStyle = PALETTE.vcrClock;
+    c.font = `17px ${MONO_FONT}`;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText('12:00', VCR.x + 318, VCR.y + 20);
+    c.restore();
+  }
+
+  // ---- Drawing: Creamy-White 1–21 Rotary Cable Box w/ Smudge Marks --------
+
+  function drawCableBox(c, su) {
+    const B = CABLE_BOX;
+    const D = CABLE_DIAL;
+
+    // Creamy-white aged plastic housing
+    const bodyGrad = c.createLinearGradient(B.x, B.y, B.x, B.y + B.h);
+    bodyGrad.addColorStop(0, PALETTE.cableCreamTop);
+    bodyGrad.addColorStop(1, PALETTE.cableCreamBot);
+    c.fillStyle = bodyGrad;
+    c.strokeStyle = PALETTE.cableStroke;
+    c.lineWidth = 1.9 * su;
+    c.beginPath();
+    c.moveTo(B.x + 8, B.y);
+    c.lineTo(B.x + B.w - 8, B.y);
+    c.lineTo(B.x + B.w, B.y + B.h);
+    c.lineTo(B.x, B.y + B.h);
+    c.closePath();
+    c.fill();
+    c.stroke();
+
+    // Inner recessed creamy faceplate
+    c.fillStyle = PALETTE.cableFace;
+    c.strokeStyle = 'rgba(104, 96, 82, 0.55)';
+    c.lineWidth = 1.1 * su;
+    fillStrokeRect(c, B.x + 12, B.y + 7, B.w - 24, B.h - 14);
+
+    // Subtle organic finger smudges & basement grime on the creamy plastic
+    drawSmudge(c, D.x - 18, D.y + 20, 26, 15, -0.35, 0.22);
+    drawSmudge(c, D.x + 24, D.y - 16, 20, 12, 0.4, 0.16);
+    drawSmudge(c, B.x + 56, B.y + 82, 30, 11, 0.08, 0.19);
+    drawSmudge(c, B.x + 26, B.y + 18, 22, 12, -0.2, 0.15);
+    drawSmudge(c, B.x + B.w - 24, B.y + B.h - 14, 24, 10, 0.15, 0.18);
+
+    // Dark smoked channel readout lens frame (bright 7-segment LEDs drawn on top in drawScene)
+    c.fillStyle = PALETTE.cableDisplay;
+    c.strokeStyle = '#686053';
+    c.lineWidth = 1.4 * su;
+    fillStrokeRect(c, B.x + 26, B.y + 23, 68, 48);
+
+    // Step buttons below the channel readout with pronounced dead-centered vector arrows
+    c.lineWidth = 1.1 * su;
+    for (const [btn, dir] of [[CABLE_PREV, -1], [CABLE_NEXT, 1]]) {
+      c.fillStyle = '#bfb7a3';
+      c.strokeStyle = '#756d5e';
+      fillStrokeRect(c, btn.x, btn.y, btn.w, btn.h);
+      const acx = btn.x + btn.w / 2;
+      const acy = btn.y + btn.h / 2;
+      c.fillStyle = '#24201c';
+      c.beginPath();
+      c.moveTo(acx + dir * 5.6, acy);
+      c.lineTo(acx - dir * 4.2, acy - 5.2);
+      c.lineTo(acx - dir * 4.2, acy + 5.2);
+      c.closePath();
+      c.fill();
+    }
+
+    // All 21 printed radial ticks around the rotary knob
+    for (let ch = 1; ch <= 21; ch++) {
+      const a = CABLE_START_ANGLE + ((ch - 1) / 20) * CABLE_SWEEP;
+      const isMajor = ch === 1 || ch === 6 || ch === 11 || ch === 16 || ch === 21;
+      const r1 = D.r + 3.5;
+      const r2 = D.r + (isMajor ? 8.5 : 6.5);
+      c.strokeStyle = PALETTE.cableInk;
+      c.lineWidth = (isMajor ? 1.4 : 0.9) * su;
+      c.beginPath();
+      c.moveTo(D.x + Math.cos(a) * r1, D.y + Math.sin(a) * r1);
+      c.lineTo(D.x + Math.cos(a) * r2, D.y + Math.sin(a) * r2);
+      c.stroke();
+    }
+
+    // Printed channel numbers 1 through 21 around the perimeter (static printed ink)
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillStyle = PALETTE.cableInk;
+    c.font = `8px ${MONO_FONT}`;
+    for (let ch = 1; ch <= 21; ch++) {
+      const a = CABLE_START_ANGLE + ((ch - 1) / 20) * CABLE_SWEEP;
+      const lr = D.r + 19;
+      c.fillText(String(ch), D.x + Math.cos(a) * lr, D.y + Math.sin(a) * lr + 0.5);
+    }
+
+    // Tactile fluted rotary knob with raised pinch-grip bar & extended pointer nose
+    const dialAngle = CABLE_START_ANGLE + ((state.channel - 1) / 20) * CABLE_SWEEP;
+
+    // Soft cast shadow beneath the protruding knob
+    c.fillStyle = 'rgba(42, 36, 28, 0.36)';
+    c.beginPath();
+    c.arc(D.x + 2.5, D.y + 3.5, D.r + 1.5, 0, TAU);
+    c.fill();
+
+    // Fluted / knurled outer grip rim (18 tactile ribs that turn with the knob)
+    const knobGrad = c.createRadialGradient(D.x - 5, D.y - 5, 2, D.x, D.y, D.r + 2);
+    knobGrad.addColorStop(0, '#524d46');
+    knobGrad.addColorStop(0.65, '#34302c');
+    knobGrad.addColorStop(1, '#1e1b18');
+    c.fillStyle = knobGrad;
+    c.strokeStyle = '#1b1815';
+    c.lineWidth = 1.4 * su;
+    c.beginPath();
+    const steps = 36;
+    for (let i = 0; i <= steps; i++) {
+      const a = dialAngle + (i / steps) * TAU;
+      const rad = i % 2 === 0 ? D.r + 1.2 : D.r - 0.9;
+      const px = D.x + Math.cos(a) * rad;
+      const py = D.y + Math.sin(a) * rad;
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    }
+    c.closePath();
+    c.fill();
+    c.stroke();
+
+    // Inner recessed knob face with subtle metallic edge glint
+    c.fillStyle = '#2d2925';
+    c.strokeStyle = '#756f66';
+    c.lineWidth = 1.0 * su;
+    c.beginPath();
+    c.arc(D.x, D.y, D.r - 4.5, 0, TAU);
+    c.fill();
+    c.stroke();
+
+    // Raised pinch-and-turn finger grip bar with a longer pointer reaching toward the numbers
+    c.save();
+    c.translate(D.x, D.y);
+    c.rotate(dialAngle);
+
+    const tipX = D.r + 10.5;
+    c.fillStyle = 'rgba(18, 15, 12, 0.45)';
+    c.beginPath();
+    c.moveTo(-(D.r - 4) + 1.5, -3.5);
+    c.lineTo(D.r + 1.5, -2.2);
+    c.lineTo(tipX + 1.8, 1.4);
+    c.lineTo(D.r + 1.5, 4.8);
+    c.lineTo(-(D.r - 4) + 1.5, 6.0);
+    c.closePath();
+    c.fill();
+
+    const barGrad = c.createLinearGradient(0, -5, 0, 5);
+    barGrad.addColorStop(0, '#6a645c');
+    barGrad.addColorStop(0.45, '#423e39');
+    barGrad.addColorStop(1, '#23201d');
+    c.fillStyle = barGrad;
+    c.strokeStyle = '#191714';
+    c.lineWidth = 1.1 * su;
+    c.beginPath();
+    c.moveTo(-(D.r - 4), -4.8);
+    c.lineTo(D.r - 1, -3.3);
+    c.lineTo(tipX, 0);
+    c.lineTo(D.r - 1, 3.3);
+    c.lineTo(-(D.r - 4), 4.8);
+    c.quadraticCurveTo(-(D.r - 1.5), 0, -(D.r - 4), -4.8);
+    c.closePath();
+    c.fill();
+    c.stroke();
+
+    c.strokeStyle = 'rgba(215, 208, 196, 0.38)';
+    c.lineWidth = 0.9 * su;
+    c.beginPath();
+    c.moveTo(-(D.r - 6), -1.4);
+    c.lineTo(D.r - 3, -0.8);
+    c.stroke();
+
+    // Crisp creamy-white indicator stripe running down the extended pointer nose
+    c.fillStyle = PALETTE.cableDigit;
+    c.beginPath();
+    c.moveTo(D.r - 8, -1.5);
+    c.lineTo(tipX - 2.5, -0.9);
+    c.lineTo(tipX - 0.5, 0);
+    c.lineTo(tipX - 2.5, 0.9);
+    c.lineTo(D.r - 8, 1.5);
+    c.closePath();
+    c.fill();
+    c.restore();
+  }
+
+  // ---- Drawing: Bright 7-Segment LED Channel Display (Cable Box) ----------
+
+  function drawSevenSegmentDigit(c, x, y, w, h, digit, litColor, ghostColor) {
+    const t = Math.max(2.2, w * 0.20);
+    const g = t * 0.45;
+    const midY = y + h / 2;
+    const active = SEG_MAP[digit] || '';
+
+    const hBar = (x1, x2, cy) => {
+      const ht = t / 2;
+      c.beginPath();
+      c.moveTo(x1 + ht, cy - ht);
+      c.lineTo(x2 - ht, cy - ht);
+      c.lineTo(x2, cy);
+      c.lineTo(x2 - ht, cy + ht);
+      c.lineTo(x1 + ht, cy + ht);
+      c.lineTo(x1, cy);
+      c.closePath();
+      c.fill();
+    };
+
+    const vBar = (cx, y1, y2) => {
+      const ht = t / 2;
+      c.beginPath();
+      c.moveTo(cx - ht, y1 + ht);
+      c.lineTo(cx, y1);
+      c.lineTo(cx + ht, y1 + ht);
+      c.lineTo(cx + ht, y2 - ht);
+      c.lineTo(cx, y2);
+      c.lineTo(cx - ht, y2 - ht);
+      c.closePath();
+      c.fill();
+    };
+
+    const drawSeg = (id) => {
+      if (id === 'a') hBar(x + g, x + w - g, y + t / 2);
+      else if (id === 'g') hBar(x + g, x + w - g, midY);
+      else if (id === 'd') hBar(x + g, x + w - g, y + h - t / 2);
+      else if (id === 'f') vBar(x + t / 2, y + g, midY - g * 0.5);
+      else if (id === 'b') vBar(x + w - t / 2, y + g, midY - g * 0.5);
+      else if (id === 'e') vBar(x + t / 2, midY + g * 0.5, y + h - g);
+      else if (id === 'c') vBar(x + w - t / 2, midY + g * 0.5, y + h - g);
+    };
+
+    c.save();
+    c.translate(x + w / 2, y + h / 2);
+    c.transform(1, 0, -0.09, 1, 0, 0);
+    c.translate(-(x + w / 2), -(y + h / 2));
+
+    // Faint unlit ghost matrix ("8") behind active segments
+    c.fillStyle = ghostColor;
+    for (const seg of 'abcdefg') drawSeg(seg);
+
+    // Bright glowing active LED segments + crisp sharp white core
+    c.fillStyle = litColor;
+    c.shadowColor = 'rgba(255, 252, 232, 0.95)';
+    c.shadowBlur = 9;
+    for (const seg of active) drawSeg(seg);
+    c.shadowBlur = 0;
+    c.fillStyle = '#ffffff';
+    for (const seg of active) drawSeg(seg);
+    c.restore();
+  }
+
+  function drawCableBoxReadout(c) {
+    const B = CABLE_BOX;
+    const chStr = String(state.channel).padStart(2, '0');
+    const ly = B.y + 23;
+
+    // Deep smoked-glass lens recess with subtle warm interior illumination
+    c.fillStyle = '#110f0d';
+    c.fillRect(B.x + 27, ly + 1, 66, 46);
+    const lensGlow = c.createRadialGradient(B.x + 60, ly + 27, 4, B.x + 60, ly + 27, 34);
+    lensGlow.addColorStop(0, 'rgba(255, 248, 220, 0.16)');
+    lensGlow.addColorStop(1, 'rgba(255, 248, 220, 0)');
+    c.fillStyle = lensGlow;
+    c.fillRect(B.x + 27, ly + 1, 66, 46);
+
+    c.save();
+    c.fillStyle = 'rgba(255, 252, 238, 0.85)';
+    c.font = `bold 8.5px ${MONO_FONT}`;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText('CH', B.x + 60, ly + 7.5);
+    c.restore();
+
+    drawSevenSegmentDigit(c, B.x + 39, ly + 15, 16, 26, chStr[0], '#fffef4', 'rgba(255, 248, 225, 0.09)');
+    drawSevenSegmentDigit(c, B.x + 64, ly + 15, 16, 26, chStr[1], '#fffef4', 'rgba(255, 248, 225, 0.09)');
+  }
+
+  // ---- Drawing: Sharp, In-Focus 4:3 CRT Television (Tuned to Channel 3) ----
+
+  function drawTelevision(c, su) {
+    const tx = 216, ty = 242, tw = 768, th = 512;
+
+    // Soft ambient CRT screen glow cast onto the surrounding cubby when powered on
+    if (state.power) {
+      const glow = c.createRadialGradient(
+        CRT.x + CRT.w / 2, CRT.y + CRT.h / 2, CRT.w * 0.28,
+        CRT.x + CRT.w / 2, CRT.y + CRT.h / 2, CRT.w * 0.85
+      );
+      glow.addColorStop(0, 'rgba(215, 224, 232, 0.08)');
+      glow.addColorStop(1, 'rgba(215, 224, 232, 0)');
+      c.fillStyle = glow;
+      c.fillRect(tx - 60, ty - 40, tw + 120, th + 60);
+    }
+
+    // Rubber feet
+    c.fillStyle = '#121112';
+    c.strokeStyle = PALETTE.tvCabinetStroke;
+    c.lineWidth = 1.4 * su;
+    fillStrokeRect(c, tx + 38, ty + th - 4, 46, 6);
+    fillStrokeRect(c, tx + tw - 84, ty + th - 4, 46, 6);
+
+    // Main bulky 4:3 CRT cabinet outer shell
+    c.fillStyle = PALETTE.tvCabinet;
+    c.strokeStyle = PALETTE.tvCabinetStroke;
+    c.lineWidth = 2.6 * su;
+    roundedRectPath(c, tx, ty, tw, th - 4, 12);
+    c.fill();
+    c.stroke();
+
+    // Recessed matte dark faceplate frame
+    c.fillStyle = PALETTE.tvFace;
+    c.strokeStyle = PALETTE.tvTrim;
+    c.lineWidth = 1.3 * su;
+    roundedRectPath(c, tx + 14, ty + 14, tw - 28, th - 32, 8);
+    c.fill();
+    c.stroke();
+
+    // Deep CRT screen bezel surrounding the rounded 4:3 glass tube
+    c.fillStyle = PALETTE.tvBezel;
+    c.strokeStyle = PALETTE.tvAccent;
+    c.lineWidth = 2.0 * su;
+    roundedRectPath(c, CRT.x - 10, CRT.y - 10, CRT.w + 20, CRT.h + 20, CRT.r + 6);
+    c.fill();
+    c.stroke();
+
+    c.fillStyle = '#000';
+    c.strokeStyle = PALETTE.tvRim;
+    c.lineWidth = 1.6 * su;
+    roundedRectPath(c, CRT.x, CRT.y, CRT.w, CRT.h, CRT.r);
+    c.fill();
+    c.stroke();
+
+    // Right-side control panel (VHF locked on CH 3, UHF, Volume, Power, Speaker grille)
+    const px = 848, py = 266, pw = 110, ph = 452;
+    c.fillStyle = '#1d1c1e';
+    c.strokeStyle = PALETTE.tvTrim;
+    c.lineWidth = 1.3 * su;
+    fillStrokeRect(c, px, py, pw, ph);
+
+    // 1. VHF Channel Dial — tuned to CHANNEL 3
+    const v = VHF_DIAL;
+    c.fillStyle = PALETTE.tvText;
+    c.font = `bold 9px ${MONO_FONT}`;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText('VHF', v.x, v.y - 44);
+
+    VHF_NUMS.forEach((n, idx) => {
+      const a = -Math.PI / 2 + (idx / 12) * TAU;
+      const rx = v.x + Math.cos(a) * (v.r + 8.5);
+      const ry = v.y + Math.sin(a) * (v.r + 8.5);
+      if (n === 3) {
+        c.fillStyle = PALETTE.tvText;
+        c.fillRect(rx - 6.5, ry - 5.5, 13, 11);
+        c.fillStyle = '#121214';
+        c.font = `bold 10px ${MONO_FONT}`;
+        c.fillText('3', rx, ry + 0.5);
+      } else {
+        c.fillStyle = PALETTE.tvAccent;
+        c.font = `8px ${MONO_FONT}`;
+        c.fillText(String(n), rx, ry);
+      }
+    });
+
+    c.strokeStyle = PALETTE.tvRim;
+    c.fillStyle = '#121214';
+    c.lineWidth = 1.5 * su;
+    c.beginPath();
+    c.arc(v.x, v.y, v.r - 2, 0, TAU);
+    c.fill();
+    c.stroke();
+    fillStrokeRect(c, v.x - 3.5, v.y - (v.r - 5), 7, (v.r - 5) * 2);
+    c.fillStyle = PALETTE.tvText;
+    c.beginPath();
+    c.moveTo(v.x, v.y - v.r + 1);
+    c.lineTo(v.x - 3.5, v.y - v.r + 7);
+    c.lineTo(v.x + 3.5, v.y - v.r + 7);
+    c.closePath();
+    c.fill();
+
+    // 2. UHF Secondary Dial
+    const u = UHF_DIAL;
+    c.fillStyle = PALETTE.tvText;
+    c.font = `bold 9px ${MONO_FONT}`;
+    c.fillText('UHF', u.x, u.y - 30);
+    c.strokeStyle = PALETTE.tvRim;
+    c.fillStyle = '#121214';
+    c.lineWidth = 1.4 * su;
+    c.beginPath();
+    c.arc(u.x, u.y, u.r - 1, 0, TAU);
+    c.fill();
+    c.stroke();
+    c.strokeStyle = PALETTE.tvAccent;
+    c.lineWidth = 0.9 * su;
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * TAU;
+      c.beginPath();
+      c.moveTo(u.x + Math.cos(a) * u.r, u.y + Math.sin(a) * u.r);
+      c.lineTo(u.x + Math.cos(a) * (u.r + 3), u.y + Math.sin(a) * (u.r + 3));
+      c.stroke();
+    }
+    c.strokeStyle = PALETTE.tvRim;
+    fillStrokeRect(c, u.x - 9, u.y - 2.5, 18, 5);
+
+    // 3. TV Volume Rotary Knob (0..10)
+    const vol = VOL_KNOB;
+    c.fillStyle = PALETTE.tvText;
+    c.font = `9px ${MONO_FONT}`;
+    c.fillText('VOL', vol.x, vol.y - 22);
+    c.fillText(audio.isMuted() ? 'MUTE' : String(state.volume), vol.x, vol.y + 22);
+
+    const volAngle = Math.PI * 0.75 + (state.volume / 10) * Math.PI * 1.5;
+    c.strokeStyle = PALETTE.tvRim;
+    c.fillStyle = '#121214';
+    c.lineWidth = 1.5 * su;
+    c.beginPath();
+    c.arc(vol.x, vol.y, vol.r, 0, TAU);
+    c.fill();
+    c.stroke();
+    c.lineWidth = 2.0 * su;
+    c.beginPath();
+    c.moveTo(vol.x, vol.y);
+    c.lineTo(vol.x + Math.cos(volAngle) * (vol.r - 2), vol.y + Math.sin(volAngle) * (vol.r - 2));
+    c.stroke();
+
+    // 4. TV Power Push-Button Switch
+    const pwr = PWR_BTN;
+    c.fillStyle = PALETTE.tvText;
+    c.font = `9px ${MONO_FONT}`;
+    c.fillText('PWR', pwr.x, pwr.y - 22);
+    c.font = `8px ${MONO_FONT}`;
+    c.fillText(state.power ? 'ON' : 'OFF', pwr.x, pwr.y + 22);
+    c.strokeStyle = PALETTE.tvRim;
+    c.fillStyle = '#121214';
+    c.lineWidth = (state.power ? 1.8 : 1.1) * su;
+    c.beginPath();
+    c.arc(pwr.x, pwr.y, pwr.r, 0, TAU);
+    c.fill();
+    c.stroke();
+    if (state.power) {
+      c.fillStyle = PALETTE.tvText;
+      c.beginPath();
+      c.arc(pwr.x, pwr.y, 4, 0, TAU);
+      c.fill();
+    }
+
+    // 5. Console-Style Horizontal Speaker Grille Slats
+    c.strokeStyle = PALETTE.tvTrim;
+    c.lineWidth = 1.1 * su;
+    c.beginPath();
+    for (let sy = 516; sy <= 702; sy += 8) {
+      c.moveTo(px + 11, sy);
+      c.lineTo(px + pw - 11, sy);
+    }
+    c.stroke();
+  }
+
+  // ---- Drawing: Bottom Keycap Control Band --------------------------------
+
+  function drawBottomControlsHint() {
+    const c = sctx;
+    c.save();
+    const hintPx = Math.min(16, Math.max(11, Math.floor(viewW / 66)));
+    const keyPx = Math.max(10, hintPx - 2);
+    const keyH = hintPx + 7;
+    const keyGap = 4;
+    const labelGap = 8;
+    const groupGap = Math.max(16, Math.round(hintPx * 1.65));
+    const y = viewH - 20;
+
+    c.textBaseline = 'middle';
+    const layout = CONTROL_GROUPS.map((g) => {
+      c.font = `bold ${keyPx}px ${MONO_FONT}`;
+      const keyBoxes = g.keys.map((k) => ({
+        k,
+        w: Math.max(keyH, Math.ceil(c.measureText(k).width + 10))
+      }));
+      c.font = `${hintPx}px ${MONO_FONT}`;
+      const labelW = c.measureText(g.label).width;
+      const keysW = keyBoxes.reduce((sum, kb) => sum + kb.w, 0) + Math.max(0, keyBoxes.length - 1) * keyGap;
+      return { keyBoxes, label: g.label, labelW, totalW: keysW + labelGap + labelW };
+    });
+
+    const bandW = layout.reduce((sum, item) => sum + item.totalW, 0) + (layout.length - 1) * groupGap;
+    let x = (viewW - bandW) / 2;
+
+    for (const item of layout) {
+      for (const kb of item.keyBoxes) {
+        const kx = x;
+        const ky = y - keyH / 2;
+
+        // Soft physical keycap shadow & face
+        c.fillStyle = 'rgba(10, 7, 5, 0.55)';
+        roundedRectPath(c, kx, ky + 2, kb.w, keyH, 4.5);
+        c.fill();
+
+        c.fillStyle = 'rgba(54, 43, 35, 0.78)';
+        c.strokeStyle = 'rgba(224, 214, 200, 0.48)';
+        c.lineWidth = 1;
+        roundedRectPath(c, kx, ky, kb.w, keyH, 4.5);
+        c.fill();
+        c.stroke();
+
+        c.strokeStyle = 'rgba(245, 238, 226, 0.22)';
+        c.beginPath();
+        c.moveTo(kx + 4, ky + 1.5);
+        c.lineTo(kx + kb.w - 4, ky + 1.5);
+        c.stroke();
+
+        // Pronounced geometric vector arrow or centered letter inside the keycap
+        const acx = kx + kb.w / 2;
+        c.fillStyle = 'rgba(248, 243, 234, 0.98)';
+        if (kb.k in ARROW_DIRS) {
+          const s = Math.max(4.6, keyPx * 0.42);
+          c.save();
+          c.translate(acx, y);
+          c.rotate(ARROW_DIRS[kb.k]);
+          c.beginPath();
+          c.moveTo(s * 1.15, 0);
+          c.lineTo(s * 0.05, -s * 0.92);
+          c.lineTo(s * 0.05, -s * 0.36);
+          c.lineTo(-s * 1.1, -s * 0.36);
+          c.lineTo(-s * 1.1, s * 0.36);
+          c.lineTo(s * 0.05, s * 0.36);
+          c.lineTo(s * 0.05, s * 0.92);
+          c.closePath();
+          c.fill();
+          c.restore();
+        } else {
+          c.font = `bold ${keyPx}px ${MONO_FONT}`;
+          c.textAlign = 'center';
+          c.fillText(kb.k, acx, y + 0.5);
+        }
+
+        x += kb.w + keyGap;
+      }
+
+      x += labelGap - keyGap;
+
+      c.fillStyle = 'rgba(230, 222, 208, 0.86)';
+      c.font = `${hintPx}px ${MONO_FONT}`;
+      c.textAlign = 'left';
+      c.fillText(item.label, x, y + 0.5);
+
+      x += item.labelW + groupGap;
+    }
+
+    c.restore();
+  }
+
+  // ---- Layered Offscreen Caches & Dirty-Flag Scene Composition ------------
+
+  // Static basement room layer: paneling, built-in openings, VCR body, VHS tapes & soft vignette.
+  // Only rebuilt on window resize — never during channel changes or idle playback.
+  function ensureRoomCache() {
+    if (!state.roomDirty) return;
+    state.roomDirty = false;
+
+    roomCanvas.width = Math.max(1, Math.round(viewW * dpr));
+    roomCanvas.height = Math.max(1, Math.round(viewH * dpr));
+    rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const su = 1 / worldScale;
+    rctx.save();
+    rctx.translate(worldOffsetX, worldOffsetY);
+    rctx.scale(worldScale, worldScale);
+    applyBlur(rctx, 1.15);
+    drawBasementShelf(rctx, su);
+    drawVcrAndTapes(rctx, su);
+    rctx.restore();
+
+    // Gentle muted warm wash + soft basement vignette behind the TV
+    rctx.fillStyle = 'rgba(24, 17, 12, 0.16)';
+    rctx.fillRect(0, 0, viewW, viewH);
+    const vig = rctx.createRadialGradient(
+      viewW * 0.5, viewH * 0.56, Math.min(viewW, viewH) * 0.25,
+      viewW * 0.5, viewH * 0.52, Math.max(viewW, viewH) * 0.72
+    );
+    vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    vig.addColorStop(1, 'rgba(10, 6, 4, 0.42)');
+    rctx.fillStyle = vig;
+    rctx.fillRect(0, 0, viewW, viewH);
+  }
+
+  // Compact offscreen cache for just the cable box (~300x150 region), rebuilt only on channel change or resize
+  const CABLE_PAD = 14;
+  function ensureCableCache() {
+    if (!state.cableDirty) return;
+    state.cableDirty = false;
+
+    const cw = (CABLE_BOX.w + CABLE_PAD * 2) * worldScale;
+    const ch = (CABLE_BOX.h + CABLE_PAD * 2) * worldScale;
+    cableCanvas.width = Math.max(1, Math.round(cw * dpr));
+    cableCanvas.height = Math.max(1, Math.round(ch * dpr));
+    cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    cctx.clearRect(0, 0, cw, ch);
+
+    const su = 1 / worldScale;
+    cctx.save();
+    cctx.scale(worldScale, worldScale);
+    cctx.translate(-(CABLE_BOX.x - CABLE_PAD), -(CABLE_BOX.y - CABLE_PAD));
+    applyBlur(cctx, 0.25);
+    drawCableBox(cctx, su);
+    cctx.restore();
+
+    // Subtle warm basement dim tint matching the surrounding top shelf vignette
+    cctx.save();
+    cctx.globalCompositeOperation = 'source-atop';
+    cctx.fillStyle = 'rgba(20, 14, 10, 0.24)';
+    cctx.fillRect(0, 0, cw, ch);
+    cctx.restore();
+  }
+
+  function drawScene() {
+    ensureRoomCache();
+    ensureCableCache();
+
+    sctx.drawImage(roomCanvas, 0, 0, viewW, viewH);
+
+    const su = 1 / worldScale;
+    sctx.save();
+    sctx.translate(worldOffsetX, worldOffsetY);
+    sctx.scale(worldScale, worldScale);
+
+    drawVcrClock(sctx);
+    sctx.drawImage(
+      cableCanvas,
+      CABLE_BOX.x - CABLE_PAD,
+      CABLE_BOX.y - CABLE_PAD,
+      CABLE_BOX.w + CABLE_PAD * 2,
+      CABLE_BOX.h + CABLE_PAD * 2
+    );
+    drawCableBoxReadout(sctx);
+    drawTelevision(sctx, su);
+
+    sctx.restore();
+    drawBottomControlsHint();
+    state.sceneDirty = false;
+  }
+
+  // ---- CRT Screen Overlay (Static Snow, Placeholder Card, Scanlines & OSD) ----
+
+  function drawCrtOverlay() {
+    const w = CRT.w * worldScale;
+    const h = CRT.h * worldScale;
+    octx.clearRect(0, 0, w, h);
+
+    // TV powered off: pure black with brief white horizontal CRT collapse flash
+    if (!state.power) {
+      octx.fillStyle = '#000';
+      octx.fillRect(0, 0, w, h);
+      if (state.powerAnim > 0.02) {
+        const lineH = Math.max(2, h * state.powerAnim * 0.25);
+        const lineW = w * Math.min(1, state.powerAnim * 1.4);
+        octx.fillStyle = WHITE;
+        octx.fillRect((w - lineW) / 2, (h - lineH) / 2, lineW, lineH);
+      }
+      state.overlayDirty = state.powerAnim > 0.02;
+      return;
+    }
+
+    const entry = CHANNELS[state.channel - 1];
+    const hasVideo = Boolean(state.activeVideoId) && !state.videoError;
+    const isTuning = state.staticTime > 0 || (hasVideo && state.videoBuffering);
+    const showStatic = isTuning || !hasVideo;
+
+    if (showStatic) {
+      octx.fillStyle = '#000';
+      octx.fillRect(0, 0, w, h);
+
+      const grainCount = isTuning ? 400 : 120;
+      octx.fillStyle = WHITE;
+      for (let i = 0; i < grainCount; i++) {
+        const gx = Math.random() * w;
+        const gy = Math.random() * h;
+        const gw = 1.5 + Math.random() * (isTuning ? 6 : 2.5);
+        octx.fillRect(gx, gy, gw, 1.5);
+      }
+
+      // Retro vector test card when channel is empty, blocked, or opened via file://
+      if (!hasVideo && state.staticTime <= 0) {
+        octx.strokeStyle = WHITE;
+        octx.lineWidth = 1.2;
+        const cx = w / 2;
+        const cy = h / 2;
+        const r = Math.min(w, h) * 0.34;
+        octx.beginPath();
+        octx.arc(cx, cy, r, 0, TAU);
+        octx.moveTo(cx - r * 1.2, cy); octx.lineTo(cx + r * 1.2, cy);
+        octx.moveTo(cx, cy - r * 1.15); octx.lineTo(cx, cy + r * 1.15);
+        octx.stroke();
+
+        const titlePx = Math.max(18, Math.round(h * 0.13));
+        const subPx = Math.max(12, Math.round(h * 0.068));
+        const hintPx = Math.max(10, Math.round(h * 0.048));
+        octx.textAlign = 'center';
+        octx.textBaseline = 'middle';
+        octx.strokeStyle = '#000';
+        octx.lineJoin = 'round';
+
+        const drawCrtText = (text, y, px) => {
+          octx.font = `${px}px ${MONO_FONT}`;
+          octx.lineWidth = Math.max(5, px * 0.25);
+          octx.strokeText(text, cx, y);
+          octx.fillStyle = WHITE;
+          octx.fillText(text, cx, y);
+        };
+
+        drawCrtText(`CHANNEL ${String(entry.ch).padStart(2, '0')}`, cy - h * 0.12, titlePx);
+        drawCrtText(entry.name, cy + h * 0.04, subPx);
+        const hintMsg = state.videoError
+          ? 'NO SIGNAL — TRY ANOTHER CHANNEL'
+          : (!IS_HTTP && extractYouTubeId(entry.video))
+            ? 'LAUNCH VIA PLAY ARCADE.COMMAND'
+            : 'ADD YOUTUBE LINK IN CHANNELS[]';
+        drawCrtText(hintMsg, cy + h * 0.18, hintPx);
+      }
+    }
+
+    // For letterboxed widescreen movies, mask YouTube's top title bar & bottom watermark cleanly inside the black bars
+    if (!showStatic && hasVideo && entry.fit === 'letterbox') {
+      const barH = Math.round(h * 0.13);
+      octx.fillStyle = '#000';
+      octx.fillRect(0, 0, w, barH);
+      octx.fillRect(0, h - barH, w, barH);
+    }
+
+    // Subtle CRT horizontal scanlines in a single pattern fill
+    if (scanlinePattern) {
+      octx.fillStyle = scanlinePattern;
+      octx.fillRect(0, 0, w, h);
+    }
+
+    // Brief on-screen channel (top-right) & volume (top-left) OSD across the top of the CRT
+    if (state.osdTime > 0) {
+      const osdPx = Math.max(14, Math.round(h * 0.085));
+      octx.strokeStyle = '#000';
+      octx.lineJoin = 'round';
+      octx.lineWidth = 5;
+      octx.textBaseline = 'top';
+
+      octx.font = `bold ${osdPx}px ${MONO_FONT}`;
+      octx.textAlign = 'right';
+      const chLabel = `CH ${String(state.channel).padStart(2, '0')}`;
+      octx.strokeText(chLabel, w - 16, 14);
+      octx.fillStyle = WHITE;
+      octx.fillText(chLabel, w - 16, 14);
+
+      const volLabel = audio.isMuted()
+        ? 'MUTE'
+        : `VOL ${'█'.repeat(state.volume)}${'░'.repeat(10 - state.volume)}`;
+      const volPx = Math.max(12, Math.round(h * 0.056));
+      octx.font = `bold ${volPx}px ${MONO_FONT}`;
+      octx.textAlign = 'left';
+      const volTop = 14 + Math.round((osdPx - volPx) * 0.45);
+      octx.strokeText(volLabel, 16, volTop);
+      octx.fillStyle = WHITE;
+      octx.fillText(volLabel, 16, volTop);
+    }
+
+    // Initial sound-unlock instruction wrapped onto two centered lines inside the CRT
+    if (hasVideo && !state.userInteracted) {
+      const msgPx = Math.max(14, Math.round(h * 0.062));
+      const lineGap = msgPx * 1.35;
+      const maxW = w * 0.86;
+      const lines = ['CLICK ANYWHERE OR', 'PRESS KEY FOR SOUND'];
+      octx.font = `bold ${msgPx}px ${MONO_FONT}`;
+      octx.textAlign = 'center';
+      octx.textBaseline = 'middle';
+      octx.strokeStyle = '#000';
+      octx.lineJoin = 'round';
+      octx.lineWidth = Math.max(6, msgPx * 0.28);
+      octx.fillStyle = WHITE;
+      lines.forEach((line, i) => {
+        const y = h / 2 + (i - 0.5) * lineGap;
+        octx.strokeText(line, w / 2, y, maxW);
+        octx.fillText(line, w / 2, y, maxW);
+      });
+    }
+
+    // Keep animating overlay only while static grain is active
+    state.overlayDirty = showStatic;
+  }
+
+  // ---- Mouse & Keyboard Interactions --------------------------------------
+
+  function hitCircle(pt, c, pad = 8) {
+    return Math.hypot(pt.x - c.x, pt.y - c.y) <= c.r + pad;
+  }
+
+  function hitRect(pt, r, pad = 2) {
+    return pt.x >= r.x - pad && pt.x <= r.x + r.w + pad &&
+      pt.y >= r.y - pad && pt.y <= r.y + r.h + pad;
+  }
+
+  // Maps a click on the 1–21 cable dial ring straight to its channel number
+  function channelFromDialPoint(pt) {
+    let rel = (Math.atan2(pt.y - CABLE_DIAL.y, pt.x - CABLE_DIAL.x) - CABLE_START_ANGLE) % TAU;
+    if (rel < 0) rel += TAU;
+    if (rel <= CABLE_SWEEP) return Math.round((rel / CABLE_SWEEP) * 20) + 1;
+    const deadMid = CABLE_SWEEP + (TAU - CABLE_SWEEP) / 2;
+    return rel > deadMid ? 1 : 21;
+  }
+
+  sceneCanvas.addEventListener('pointerdown', () => {
+    focusScene();
+    unlockSound();
+  });
+
+  // Immediately reclaim keyboard focus if the YouTube iframe ever tries to grab it
+  window.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (document.activeElement && document.activeElement.tagName === 'IFRAME') {
+        document.activeElement.blur();
+        focusScene();
+      }
+    }, 0);
+  });
+
+  sceneCanvas.addEventListener('click', (e) => {
+    focusScene();
+    unlockSound();
+    const pt = screenToWorld(e.clientX, e.clientY);
+
+    if (hitRect(pt, CABLE_PREV)) {
+      setChannel(state.channel - 1);
+      return;
+    }
+    if (hitRect(pt, CABLE_NEXT)) {
+      setChannel(state.channel + 1);
+      return;
+    }
+    if (hitCircle(pt, CABLE_DIAL, 26)) {
+      const dist = Math.hypot(pt.x - CABLE_DIAL.x, pt.y - CABLE_DIAL.y);
+      const picked = dist >= 10 ? channelFromDialPoint(pt) : state.channel + 1;
+      setChannel(picked === state.channel ? state.channel + 1 : picked);
+      return;
+    }
+    if (hitCircle(pt, VOL_KNOB, 9)) {
+      changeVolume(pt.x < VOL_KNOB.x ? -1 : 1);
+      return;
+    }
+    if (hitCircle(pt, PWR_BTN, 8)) {
+      togglePower();
+    }
+  });
+
+  // Scroll wheel steps channel/volume (intentionally does not set userInteracted since browsers don't unlock audio on wheel)
+  sceneCanvas.addEventListener('wheel', (e) => {
+    const pt = screenToWorld(e.clientX, e.clientY);
+    const step = e.deltaY > 0 ? -1 : 1;
+    if (hitRect(pt, CABLE_BOX, 0)) {
+      e.preventDefault();
+      setChannel(state.channel + step);
+    } else if (hitCircle(pt, VOL_KNOB, 16)) {
+      e.preventDefault();
+      changeVolume(step);
+    }
+  }, { passive: false });
+
+  sceneCanvas.addEventListener('mousemove', (e) => {
+    const pt = screenToWorld(e.clientX, e.clientY);
+    const overInteractive = hitRect(pt, CABLE_PREV) || hitRect(pt, CABLE_NEXT) ||
+      hitCircle(pt, CABLE_DIAL, 26) || hitCircle(pt, VOL_KNOB, 9) ||
+      hitCircle(pt, PWR_BTN, 8);
+    sceneCanvas.style.cursor = overInteractive ? 'pointer' : 'default';
+  });
+
+  let isQuitting = false;
+  let quitVeil = null;
+  let quitTimer = 0;
+
+  function resetQuitState() {
+    clearTimeout(quitTimer);
+    quitTimer = 0;
+    isQuitting = false;
+    if (quitVeil) {
+      quitVeil.remove();
+      quitVeil = null;
+    }
+    if (state.power && state.activeVideoId) crtViewport.style.display = 'block';
+  }
+
+  function quitToBasement() {
+    if (isQuitting) return;
+    isQuitting = true;
+    clearDigitBuffer();
+    try { sessionStorage.setItem('gwdc_returning', '1'); } catch (_) { }
+    if (ytPlayer && ytPlayerReady) {
+      try { ytPlayer.mute(); } catch (_) { }
+      try { ytPlayer.pauseVideo(); } catch (_) { }
+    }
+    quitVeil = document.createElement('div');
+    quitVeil.style.cssText = 'position:fixed;inset:0;background:#000;opacity:0;pointer-events:all;z-index:99999;transition:opacity 0.42s ease-in-out;';
+    document.body.appendChild(quitVeil);
+    requestAnimationFrame(() => requestAnimationFrame(() => { if (quitVeil) quitVeil.style.opacity = '1'; }));
+    quitTimer = setTimeout(() => {
+      crtViewport.style.display = 'none';
+      document.documentElement.style.background = '#000';
+      document.body.style.background = '#000';
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'gwdc:quit' }, '*');
+      } else {
+        window.location.href = '../index.html';
+      }
+    }, 460);
+  }
+
+  window.addEventListener('pageshow', resetQuitState);
+
+  // Block Firefox "Find As You Type" / Quick Find on keypress as well as keydown
+  window.addEventListener('keypress', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, { capture: true });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+
+    // Prevent plain key presses (letters, digits, '/', "'", arrows, space) from triggering browser search or scrolling
+    if (e.key.length === 1 || BLOCKED_NAV_KEYS.has(e.key)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+
+    unlockSound();
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+
+    if (key === 'q') {
+      quitToBasement();
+    } else if (key === 'ArrowRight') {
+      setChannel(state.channel + 1);
+    } else if (key === 'ArrowLeft') {
+      setChannel(state.channel - 1);
+    } else if (key === 'ArrowUp') {
+      changeVolume(1);
+    } else if (key === 'ArrowDown') {
+      changeVolume(-1);
+    } else if (key === 'p') {
+      togglePower();
+    } else if (key === 'm') {
+      toggleMute();
+    } else if (key >= '0' && key <= '9') {
+      // Allow typing 1–21 directly on the keyboard
+      state.digitBuffer = (state.digitBuffer + key).slice(-2);
+      if (state.digitTimer) clearTimeout(state.digitTimer);
+      state.digitTimer = setTimeout(() => {
+        const num = parseInt(state.digitBuffer, 10);
+        clearDigitBuffer();
+        if (num >= 1 && num <= 21) setChannel(num);
+      }, TIMING.digitCommitMs);
+    }
+  }, { capture: true });
+
+  // ---- Main Frame-Rate Independent Loop -----------------------------------
+
+  let lastTime = performance.now();
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) lastTime = performance.now();
+  });
+
+  function tick(now) {
+    const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
+    lastTime = now;
+    state.elapsed += dt;
+
+    // Calm ~1s VCR clock blink: only mark scene dirty when blink state flips
+    const nextClockOn = Math.floor(state.elapsed / TIMING.vcrBlinkPeriod) % 2 === 0;
+    if (nextClockOn !== state.vcrClockOn) {
+      state.vcrClockOn = nextClockOn;
+      state.sceneDirty = true;
+    }
+
+    if (state.staticTime > 0) {
+      state.staticTime = Math.max(0, state.staticTime - dt);
+      state.overlayDirty = true;
+    }
+
+    if (state.osdTime > 0) {
+      const prev = state.osdTime;
+      state.osdTime = Math.max(0, state.osdTime - dt);
+      // Redraw once when OSD expires so the channel/volume text disappears cleanly
+      if (prev > 0 && state.osdTime === 0) state.overlayDirty = true;
+    }
+
+    if (state.powerAnim > 0) {
+      state.powerAnim = Math.max(0, state.powerAnim - dt * TIMING.powerCollapseRate);
+      state.overlayDirty = true;
+    }
+
+    if (state.videoBuffering && state.activeVideoId && state.power) {
+      state.bufferTime += dt;
+      if (!state.bufferNudged && state.bufferTime >= TIMING.bufferNudgeAt && ytPlayer && ytPlayerReady) {
+        state.bufferNudged = true;
+        try { ytPlayer.playVideo(); } catch (_) { }
+      }
+      if (state.bufferTime >= TIMING.bufferMaxWait) {
+        state.videoBuffering = false;
+        state.overlayDirty = true;
+      }
+    }
+
+    // Only repaint canvases when something actually changed (near-0% idle CPU/GPU during playback)
+    if (state.sceneDirty) drawScene();
+    if (state.overlayDirty) drawCrtOverlay();
+
+    requestAnimationFrame(tick);
+  }
+
+  // ---- Boot ---------------------------------------------------------------
+
+  resize();
+  focusScene();
+  loadChannelVideo();
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+
+</html>
